@@ -247,12 +247,3 @@ def json_packer(obj) -> bytes:
 def _bytes(m) -> bytes:
     "A frame as bytes, whether it arrived as bytes or a non-copying frame (e.g. zmq.Frame), without importing any transport."
     return m if isinstance(m, bytes) else m.bytes
-
-
-r"""#| hide
-```{python}
-_m = {"header": {"msg_id": "1", "msg_type": "display_data"}, "parent_header": {}, "metadata": {}, "content": {}, "buffers": [b"abc"]}
-_rt = from_frame(to_frame(_m))
-assert _rt["header"]["msg_id"] == "1" and bytes(_rt["buffers"][0]) == b"abc"
-```
-"""
