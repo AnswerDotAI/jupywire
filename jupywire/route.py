@@ -37,10 +37,7 @@ class RouterOps:
     """
     default_timeout = None # Seconds to wait when a call passes no `timeout`; None waits forever
 
-    def route(
-        self,
-        msg: dict, # Inbound channel-stamped Jupyter message dict
-    ):             # Return value of `on_jmsg(msg)` when set (transport read loop awaits it if awaitable)
+    def route(self, msg: dict):
         """Route `msg` to its pending waiter or `run`, then notify `on_jmsg` once.
 
         Fills missing `msg_id`, `msg_type`, and `buffers` fields from `header` before routing. Stdin callbacks run in background tasks so the transport read loop stays live.
@@ -76,13 +73,7 @@ class RouterOps:
             raise
         return self._run_gen(r, end)
 
-    def reply(
-        self,
-        code: str = '',               # Code string to execute
-        timeout: float | None = None, # Total run deadline in seconds (defaults to `default_timeout`)
-        msg_id: str | None = None,    # Explicit `msg_id` (defaults to `new_msg_id()`)
-        **kw,                         # Extra keyword arguments forwarded to `run` and `execute`
-    ) -> Awaitable[dict]:             # Awaitable resolving to the `execute_reply` message dict
+    def reply(self, code: str = '', timeout: float | None = None, msg_id: str | None = None, **kw) -> Awaitable[dict]:
         """Send an `execute_request` immediately and return an awaitable for its `execute_reply`.
 
         The returned awaitable resolves only after both `execute_reply` and the request's `idle` status have been routed.
@@ -94,11 +85,7 @@ class RouterOps:
             return res
         return _wait()
 
-    async def exec_outs(
-        self,
-        code: str = '', # Code string to execute
-        **kw,           # Extra keyword arguments forwarded to `run`
-    ) -> list[dict]:    # Rendered `nbformat`-style output dicts from `OUTPUT_MSGS`
+    async def exec_outs(self, code: str = '', **kw) -> list[dict]:
         "Execute `code` and return its rendered `nbformat` outputs (`stream`, `display_data`, `execute_result`, `error`)."
         return [msg2out(m) async for m in self.run(code, **kw) if m['msg_type'] in OUTPUT_MSGS]
 
@@ -122,53 +109,28 @@ class RouterOps:
         w = self._filed(mid, timeout)
         return self._sent_or_clean(mid, w, lambda: self.send(msg, channel))
 
-    def shell(
-        self,
-        name: str,                    # Shell request `msg_type` (e.g. `"complete_request"`)
-        timeout: float | None = None, # Reply timeout in seconds (defaults to `default_timeout`)
-        **content,                    # Request `content` fields
-    ) -> Awaitable[dict]:             # Awaitable resolving to the shell reply message
+    def shell(self, name: str, timeout: float | None = None, **content) -> Awaitable[dict]:
         "Send a named request on the `shell` channel."
         return self.request(name, content, 'shell', timeout=timeout)
 
-    def control(
-        self,
-        name: str,                    # Control request `msg_type` (e.g. `"interrupt_request"`)
-        timeout: float | None = None, # Reply timeout in seconds (defaults to `default_timeout`)
-        **content,                    # Request `content` fields
-    ) -> Awaitable[dict]:             # Awaitable resolving to the control reply message
+    def control(self, name: str, timeout: float | None = None, **content) -> Awaitable[dict]:
         "Send a named request on the `control` channel."
         return self.request(name, content, 'control', timeout=timeout)
 
-    async def complete(
-        self,
-        code: str,                  # Code buffer to complete
-        cursor_pos: int | None = None, # Cursor offset in `code` (defaults to `len(code)`)
-        timeout: float | None = 15, # Reply timeout in seconds
-    ) -> tuple[list[str], int]:     # `(matches, cursor_start)`
-        "Request code completions for `code` at `cursor_pos`."
+    async def complete(self, code: str, cursor_pos: int | None = None, timeout: float | None = 15) -> tuple[list[str], int]:
+        "Request code completions for `code` at `cursor_pos` (default `len(code)`), returning `(matches, cursor_start)`."
         cursor_pos = len(code) if cursor_pos is None else cursor_pos
         c = (await self.shell('complete_request', code=code, cursor_pos=cursor_pos, timeout=timeout))['content']
         return c.get('matches', []), c.get('cursor_start', cursor_pos)
 
-    async def inspect(
-        self,
-        code: str,                  # Code buffer containing the target symbol
-        cursor_pos: int | None = None, # Cursor offset in `code` (defaults to `len(code)`)
-        detail_level: int = 0,      # Inspection verbosity (`0` summary, `1` detailed)
-        timeout: float | None = 15, # Reply timeout in seconds
-    ) -> str:                       # Plain-text inspection output, or `""` when nothing was found
-        "Request plain-text object inspection for `code` at `cursor_pos`."
+    async def inspect(self, code: str, cursor_pos: int | None = None, detail_level: int = 0, timeout: float | None = 15) -> str:
+        "Request plain-text object inspection for `code` at `cursor_pos` (`detail_level=0` summary, `1` detailed), returning `""` if not found."
         cursor_pos = len(code) if cursor_pos is None else cursor_pos
         c = (await self.shell('inspect_request', code=code, cursor_pos=cursor_pos, detail_level=detail_level, timeout=timeout))['content']
         return c.get('data', {}).get('text/plain', '') if c.get('found') else ''
 
-    async def check(
-        self,
-        code: str,                  # Cell code to check for completeness
-        timeout: float | None = 15, # Reply timeout in seconds
-    ) -> tuple[Literal['complete', 'incomplete', 'invalid', 'unknown'], str]: # `(status, indent)`
-        "Check whether `code` forms a complete cell via `is_complete_request`."
+    async def check(self, code: str, timeout: float | None = 15) -> tuple[Literal['complete', 'incomplete', 'invalid', 'unknown'], str]:
+        "Check whether `code` forms a complete cell via `is_complete_request`, returning `(status, indent)`."
         c = (await self.shell('is_complete_request', code=code, timeout=timeout))['content']
         return c.get('status', 'unknown'), c.get('indent', '')
 
@@ -184,41 +146,21 @@ class RouterOps:
         if hist_access_type == 'range': kw = dict(session=0, start=0) | kw
         return await self.shell('history_request', raw=raw, output=output, hist_access_type=hist_access_type, timeout=timeout, **kw)
 
-    def input(
-        self,
-        string: str,                 # User reply text sent as `input_reply`
-        request: dict | None = None, # Specific `input_request` message dict (defaults to the most recent unmatched request seen by `route`)
-    ) -> None:
+    def input(self, string: str, request: dict | None = None) -> None:
         "Send an `input_reply` on the `stdin` channel answering `request` or the latest unmatched prompt."
         parent = request.get('header') if request is not None else self._last_stdin_req
         if parent == self._last_stdin_req: self._last_stdin_req = None
         self.send(self.session.msg('input_reply', dict(value=string), parent=parent), 'stdin')
 
-    def comm_open(
-        self,
-        target_name: str,             # Registered kernel comm target name
-        comm_id: str,                 # Unique comm identifier
-        data: dict | None = None,     # Initial JSON payload
-        buffers: list | None = None,  # Optional binary buffer frames
-        metadata: dict | None = None, # Optional message metadata dict
-    ) -> str:                         # Generated `msg_id`
+    def comm_open(self, target_name: str, comm_id: str, data: dict | None = None, buffers: list | None = None, metadata: dict | None = None) -> str:
         "Send a fire-and-forget `comm_open` message on the `shell` channel."
         return self._comm_send('comm_open', dict(comm_id=comm_id, target_name=target_name, data=data or {}), buffers, metadata)
 
-    def comm_msg(
-        self,
-        comm_id: str,                 # Existing comm identifier
-        data: dict | None = None,     # JSON payload
-        buffers: list | None = None,  # Optional binary buffer frames
-        metadata: dict | None = None, # Optional message metadata dict
-    ) -> str:                         # Generated `msg_id`
+    def comm_msg(self, comm_id: str, data: dict | None = None, buffers: list | None = None, metadata: dict | None = None) -> str:
         "Send a fire-and-forget `comm_msg` on the `shell` channel (comms never return replies)."
         return self._comm_send('comm_msg', dict(comm_id=comm_id, data=data or {}), buffers, metadata)
 
-    def fail_waiters(
-        self,
-        exc: BaseException, # Exception delivered to all pending `reply()`/`request()` futures and `run()` generators
-    ) -> None:
+    def fail_waiters(self, exc: BaseException) -> None:
         "Fail every pending request future and active `run`, cancelling in-flight stdin tasks; called on death, transport loss, or close."
         for fut in self.replies.values():
             if not fut.done(): fut.set_exception(exc)
@@ -229,9 +171,7 @@ class RouterOps:
         self.replies.clear()
         self.runs.clear()
 
-    def new_msg_id(self) -> str:
-        "Allocate a fresh `msg_id` from `self.session`."
-        return self.session.msg_id
+    def new_msg_id(self) -> str: return self.session.msg_id
 
     def _init_router(self):
         self.replies = {}    # msg_id -> future resolved with the matching shell/control reply
@@ -343,11 +283,7 @@ class JmsgQueues:
         ch = msg.get('channel')
         if (q := self.queues.get(self.merge.get(ch, ch))) is not None: q.put_nowait(msg)
 
-    async def get(
-        self,
-        queue: str,                   # Queue name from `self.queues`
-        timeout: float | None = None, # Seconds to wait (defaults to `kc.default_timeout`)
-    ) -> dict:                        # Next message dict on `queue`
+    async def get(self, queue: str, timeout: float | None = None) -> dict:
         "Await the next message on `queue`, raising `queue.Empty` on timeout."
         return await self.jmsg_for(queue=queue, timeout=timeout)
 
@@ -367,25 +303,11 @@ class JmsgQueues:
                     if (not msg_types or m['msg_type'] in msg_types) and (pred is None or pred(m)): return m
         except asyncio.TimeoutError as e: raise Empty from e
 
-    async def get_shell_msg(self, timeout: float | None = None) -> dict:
-        "Await the next message on the `shell` queue."
-        return await self.get('shell', timeout)
-
-    async def get_iopub_msg(self, timeout: float | None = None) -> dict:
-        "Await the next message on the `iopub` queue."
-        return await self.get('iopub', timeout)
-
-    async def get_stdin_msg(self, timeout: float | None = None) -> dict:
-        "Await the next message on the `stdin` queue."
-        return await self.get('stdin', timeout)
-
-    async def get_control_msg(self, timeout: float | None = None) -> dict:
-        "Await the next message on the `control` queue."
-        return await self.get('control', timeout)
-
-    async def get_jmsg(self, timeout: float | None = None) -> dict:
-        "Await the next message on the `jmsg` queue."
-        return await self.get('jmsg', timeout)
+    async def get_shell_msg(self, timeout: float | None = None) -> dict: return await self.get('shell', timeout)
+    async def get_iopub_msg(self, timeout: float | None = None) -> dict: return await self.get('iopub', timeout)
+    async def get_stdin_msg(self, timeout: float | None = None) -> dict: return await self.get('stdin', timeout)
+    async def get_control_msg(self, timeout: float | None = None) -> dict: return await self.get('control', timeout)
+    async def get_jmsg(self, timeout: float | None = None) -> dict: return await self.get('jmsg', timeout)
 
 
 class DeadKernelError(RuntimeError):

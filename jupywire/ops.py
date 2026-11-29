@@ -77,13 +77,7 @@ if asyncio.iscoroutine({vname}): {vname} = await {vname}
         try: return try_eval(res, typ) if literal_ else res
         except Exception as e: return str(e)
 
-    async def eval_expr(
-        self,
-        expr: str,                    # Python expression evaluated in the kernel
-        code: str = '',               # Optional code executed before evaluating `expr`
-        timeout: float | None = 10,   # Reply timeout in seconds
-        **kw,                         # Extra keyword arguments forwarded to `user_exprs` and `reply`
-    ):                                # Parsed literal via `parse_expr`, or raw `text/plain` repr
+    async def eval_expr(self, expr: str, code: str = '', timeout: float | None = 10, **kw):
         "Evaluate `expr` in the kernel (optionally after `code`), raising `EvalError` if either step fails."
         cts = await self.user_exprs({'_': expr}, code, timeout=timeout, **kw)
         if cts['status'] != 'ok': raise EvalError(f"{cts.get('ename')}: {cts.get('evalue')}")
@@ -91,69 +85,35 @@ if asyncio.iscoroutine({vname}): {vname} = await {vname}
         if r.get('status') != 'ok': raise EvalError(f"{r.get('ename')}: {r.get('evalue')}")
         return parse_expr(r['data']['text/plain'])
 
-    async def user_exprs(
-        self,
-        exprs: dict[str, str],      # Mapping of result key to Python expression evaluated in the kernel
-        code: str = '',             # Optional code executed in the same `execute_request`
-        timeout: float | None = 10, # Reply timeout in seconds
-        **kw,                       # Extra keyword arguments forwarded to `reply`
-    ) -> dict:                      # Raw `execute_reply` `content` dict with unparsed `user_expressions`
+    async def user_exprs(self, exprs: dict[str, str], code: str = '', timeout: float | None = 10, **kw) -> dict:
         "Run `code` and evaluate `exprs` in one round trip with `store_history=False`."
         return (await self.reply(code, user_expressions=exprs, timeout=timeout, store_history=False, **kw))['content']
 
-    async def ipy(
-        self,
-        meth: str,              # Method name on `get_ipython()`
-        *args,                  # Positional arguments forwarded to `eval`
-        sidecar_: bool = True,  # Run on the persistent `"sidecar"` subshell
-        timeout_: float = 5,    # Reply timeout in seconds
-        **kwargs,               # Keyword arguments forwarded to `eval`
-    ):                          # Reconstructed return value from `eval`
+    async def ipy(self, meth: str, *args, sidecar_: bool = True, timeout_: float = 5, **kwargs):
         "Call `get_ipython().<meth>(*args, **kwargs)` serialized behind a per-client lock after `_pre_ipy()`."
         if not hasattr(self, '_ipylock'): self._ipylock = asyncio.Lock()
         self._pre_ipy()
         async with self._ipylock: return await self.eval('get_ipython().' + meth, sidecar_=sidecar_, timeout_=timeout_, *args, **kwargs)
 
-    async def retr(
-        self,
-        nm: str,               # Variable or attribute expression to retrieve from the kernel
-        sidecar_: bool = True, # Run on the persistent `"sidecar"` subshell
-    ):                         # Reconstructed value from `eval`
+    async def retr(self, nm: str, sidecar_: bool = True):
         "Retrieve a single kernel variable value without calling it."
         return await self.eval(nm, call_=False, sidecar_=sidecar_, timeout_=60)
 
-    def xpush(
-        self,
-        sidecar_: bool = True, # Send on the persistent `"sidecar"` subshell
-        **kwargs,              # Name-value pairs bound in the kernel's user namespace via `repr`
-    ):                         # `msg_id` returned by `execute`
+    def xpush(self, sidecar_: bool = True, **kwargs):
         "Bind `kwargs` in the kernel's user namespace via fire-and-forget `get_ipython().push(...)`."
         return self.execute(f'get_ipython().push({kwargs!r})', subshell_id='sidecar' if sidecar_ else None)
 
-    def xenv(
-        self,
-        **kw, # Environment variable names and values (coerced with `str`) set in the kernel's `os.environ`
-    ) -> None:
+    def xenv(self, **kw) -> None:
         "Set `kw` entries in the kernel's `os.environ` via fire-and-forget `execute`."
         code = 'import os as __os\n'
         code += '\n'.join(f'__os.environ[{k!r}]={str(v)!r}' for k, v in kw.items())
         self.execute(code)
 
-    def reply(
-        self,
-        code: str,                            # Code string to execute
-        user_expressions: dict | None = None, # Optional Jupyter `user_expressions` dict
-        timeout: float | None = None,         # Reply timeout in seconds
-        **kw,                                 # Transport-specific execution options
-    ):                                        # Awaitable resolving to the `execute_reply` message dict
+    def reply(self, code: str, user_expressions: dict | None = None, timeout: float | None = None, **kw):
         "Transport seam implemented by subclasses: send `code` and return an awaitable for `execute_reply`."
         raise NotImplementedError
 
-    def execute(
-        self,
-        code: str, # Code string to send
-        **kw,      # Transport-specific execution options
-    ):             # Generated `msg_id`
+    def execute(self, code: str, **kw):
         "Transport seam implemented by subclasses: send `code` without awaiting a reply."
         raise NotImplementedError
 
@@ -182,18 +142,13 @@ class EvalException(Exception):
     "Raised by `EvalOps.eval` when the client cannot execute the call (for example, a stopped kernel)."
 
 
-def parse_expr(
-    s: str, # Repr string returned by a kernel `user_expressions` result
-):          # `ast.literal_eval(s)` when valid, otherwise `s` unchanged
+def parse_expr(s: str):
     "Parse `s` with `ast.literal_eval`, returning `s` unchanged if parsing fails."
     try: return literal_eval(s)
     except Exception: return s
 
 
-def try_eval(
-    s: str,               # Repr string to parse
-    typ: str | None = None, # Optional kernel type name attached via a dynamic subclass when `s` parses to a primitive
-):                        # Parsed (and optionally type-tagged) value, or `s` unchanged if parsing fails
+def try_eval(s: str, typ: str | None = None):
     "Like `parse_expr`, wrapping parsed primitive values in a dynamic subclass named `typ` when provided."
     try:
         res = literal_eval(s)
@@ -202,17 +157,12 @@ def try_eval(
     except: return s
 
 
-def parent_id(
-    msg: dict, # Jupyter message dict
-) -> str | None: # `parent_header.msg_id`, or `None` when absent or empty
+def parent_id(msg: dict) -> str | None:
     "Return the `msg_id` of the request that `msg` responds to, or `None`."
     return nested_idx(msg, "parent_header", "msg_id") or None
 
 
-def iopub_msgs(
-    msgs: list[dict],                 # Sequence of Jupyter message dicts
-    msg_type: str | set | tuple | None = None, # Single `msg_type` string, collection of types, or `None` for all
-) -> list[dict]:                      # Filtered message dicts in original order
+def iopub_msgs(msgs: list[dict], msg_type: str | set | tuple | None = None) -> list[dict]:
     "Filter `msgs` to those whose `msg_type` matches `msg_type` (or return `msgs` unchanged when `None`)."
     if msg_type is None: return msgs
     types = {msg_type} if isinstance(msg_type, str) else msg_type
