@@ -1,20 +1,39 @@
-"""Kernel connection files: `write_connection_file` with random free-port selection.
+r"""Write Jupyter kernel connection files (`0600`) with automatic free-port selection.
 
-Adapted from `jupyter_client.connect` (BSD-3-Clause, Copyright (c) Jupyter Development Team; see
-the Credits section of the README). Trimmed: no CurveZMQ key support, `ip` defaults to 127.0.0.1
-rather than probing local interfaces, and `secure_write` is inlined as an 0600 open.
+```python
+from jupywire.connect import write_connection_file
+
+fname, cfg = write_connection_file(key=b"secret")
+```
+
+Adapted from `jupyter_client.connect` (BSD-3-Clause, Copyright (c) Jupyter Development Team; see the README Credits section). Omits CurveZMQ key support, defaults `ip` to `127.0.0.1` instead of probing local interfaces, and opens the file directly with permissions `0600`.
 """
+# - order: 2
+# - title: Connection files
 
 import json, os, socket, stat, tempfile
 
+__all__ = ["write_connection_file"]
 
-def _secure_open(fname: str):
-    "Open `fname` for writing, created 0600 (the file carries the kernel's signing key)."
-    return os.fdopen(os.open(fname, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w")
 
-def write_connection_file(fname=None, shell_port=0, iopub_port=0, stdin_port=0, hb_port=0, control_port=0,
-    ip="", key=b"", transport="tcp", signature_scheme="hmac-sha256", kernel_name="", **kwargs) -> tuple[str, dict]:
-    "Write a Jupyter connection-file JSON dict to `fname` (0600), picking random free ports for any left 0; returns `(fname, cfg)`."
+def write_connection_file(
+    fname: str | None = None,          # Target JSON path (creates a temporary `.json` file when omitted)
+    shell_port: int = 0,               # Shell channel port (`0` selects a free port)
+    iopub_port: int = 0,               # IOPub channel port (`0` selects a free port)
+    stdin_port: int = 0,               # Stdin channel port (`0` selects a free port)
+    hb_port: int = 0,                  # Heartbeat channel port (`0` selects a free port)
+    control_port: int = 0,             # Control channel port (`0` selects a free port)
+    ip: str = "",                      # Bind address (defaults to `"127.0.0.1"`)
+    key: bytes = b"",                  # HMAC signing key written as a decoded UTF-8 string
+    transport: str = "tcp",            # Transport protocol (`"tcp"` binds ephemeral sockets; `"ipc"` picks unused sequential suffixes)
+    signature_scheme: str = "hmac-sha256", # Message signature scheme written to the connection JSON
+    kernel_name: str = "",             # Optional kernelspec name stored in the file
+    **kwargs,                          # Extra key-value entries merged into the connection dict
+) -> tuple[str, dict]:                 # `(written_path, connection_dict)`
+    """Write a Jupyter connection JSON file (`0600`), picking free ports for any left `0`.
+
+    Creates the file with mode `0600` because it stores the kernel signing key. On POSIX systems, sets the sticky bit on the parent directory when permissions allow.
+    """
     if not ip: ip = "127.0.0.1"
     if not fname:
         fd, fname = tempfile.mkstemp(".json")
@@ -53,3 +72,8 @@ def write_connection_file(fname=None, shell_port=0, iopub_port=0, stdin_port=0, 
             try: os.chmod(runtime_dir, os.stat(runtime_dir).st_mode | stat.S_ISVTX)
             except OSError: pass
     return fname, cfg
+
+
+def _secure_open(fname: str):
+    "Open `fname` for writing, created 0600 (the file carries the kernel's signing key)."
+    return os.fdopen(os.open(fname, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w")
