@@ -76,8 +76,12 @@ class Session:
         if metadata is not None: msg["metadata"].update(metadata)
         return msg
 
-    def serialize(self, msg: dict, ident: list[bytes] | bytes | None = None) -> list[bytes]:
-        "Sign and pack `msg` into ZMQ wire frames, optionally prepending routing `ident` frame(s) before `DELIM`."
+    def serialize(
+        self,
+        msg: dict,                                    # Message dict from `msg` (`content` may be `dict`, `str`, `bytes`, or `None`)
+        ident: list[bytes] | bytes | None = None,     # Optional ZMQ routing identity frame(s) prepended before `DELIM`
+    ) -> list[bytes]:                                 # `[ident..., DELIM, signature, p_header, p_parent, p_metadata, p_content]`
+        "Sign and pack `msg` into a list of ZMQ wire frames."
         content = msg.get("content", {})
         if content is None: content = self.pack({})
         elif isinstance(content, dict): content = self.pack(content)
@@ -90,8 +94,12 @@ class Session:
         to_send.extend(real_message)
         return to_send
 
-    def feed_identities(self, msg_list: list, copy: bool = True) -> tuple[list[bytes], list]:
-        "Split a received ZMQ frame list at `DELIM` into `(identities, remainder_after_delim)`."
+    def feed_identities(
+        self,
+        msg_list: list,            # Raw ZMQ frame list containing `DELIM`
+        copy: bool = True,         # Retained for `jupyter_client` signature parity
+    ) -> tuple[list[bytes], list]: # `(identities, remainder_after_delim)`
+        "Split a received ZMQ frame list at `DELIM` into routing identities and message frames."
         for idx, m in enumerate(msg_list):
             if _bytes(m) == DELIM: return [bytes(_bytes(i)) for i in msg_list[:idx]], msg_list[idx + 1:]
         raise ValueError("DELIM not in msg_list")
@@ -120,7 +128,10 @@ class Session:
         return dict(header=header, msg_id=header["msg_id"], msg_type=header["msg_type"], parent_header=self.unpack(msg_list[2]),
             metadata=self.unpack(msg_list[3]), content=content_v, buffers=bufs)
 
-    def sign(self, msg_list: list) -> bytes:
+    def sign(
+        self,
+        msg_list: list, # Packed `[p_header, p_parent, p_metadata, p_content]` frames
+    ) -> bytes:         # Hex-encoded HMAC digest, or `b""` when unauthenticated
         "Compute the hex HMAC digest over the four packed message frames."
         if self.auth is None: return b""
         h = self.auth.copy()
@@ -128,7 +139,7 @@ class Session:
         return h.hexdigest().encode()
 
     def msg_header(self, msg_type: str) -> dict:
-        "Create a new protocol 5.3 header dict using the next `msg_id`."
+        "Create a new protocol 5.3 header dict (`msg_id`, `msg_type`, `username`, `session`, UTC `date`, `version`) using the next `msg_id`."
         return dict(msg_id=self.msg_id, msg_type=msg_type, username=self.username, session=self.session,
             date=utcnow(), version=protocol_version)
 
@@ -180,7 +191,7 @@ def from_frame(data: str | bytes) -> dict:
 
 
 def extract_header(msg_or_header: dict) -> dict:
-    "Return the header dict from a message dict or bare header."
+    "Return the header dict from a message dict or bare header (or `{}` when empty)."
     if not msg_or_header: return {}
     if "header" in msg_or_header: return msg_or_header["header"]
     if "msg_id" in msg_or_header: return msg_or_header

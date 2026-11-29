@@ -37,7 +37,10 @@ class RouterOps:
     """
     default_timeout = None # Seconds to wait when a call passes no `timeout`; None waits forever
 
-    def route(self, msg: dict):
+    def route(
+        self,
+        msg: dict, # Inbound channel-stamped Jupyter message dict
+    ):             # Return value of `on_jmsg(msg)` when set (transport read loop awaits it if awaitable)
         """Route `msg` to its pending waiter or `run`, then notify `on_jmsg` once.
 
         Fills missing `msg_id`, `msg_type`, and `buffers` fields from `header` before routing. Stdin callbacks run in background tasks so the transport read loop stays live.
@@ -73,7 +76,13 @@ class RouterOps:
             raise
         return self._run_gen(r, end)
 
-    def reply(self, code: str = '', timeout: float | None = None, msg_id: str | None = None, **kw) -> Awaitable[dict]:
+    def reply(
+        self,
+        code: str = '',               # Code string to execute
+        timeout: float | None = None, # Total run deadline in seconds (defaults to `default_timeout`)
+        msg_id: str | None = None,    # Explicit `msg_id` (defaults to `new_msg_id()`)
+        **kw,                         # Extra keyword arguments forwarded to `run` and `execute`
+    ) -> Awaitable[dict]:             # Awaitable resolving to the `execute_reply` message dict
         """Send an `execute_request` immediately and return an awaitable for its `execute_reply`.
 
         The returned awaitable resolves only after both `execute_reply` and the request's `idle` status have been routed.
@@ -110,11 +119,11 @@ class RouterOps:
         return self._sent_or_clean(mid, w, lambda: self.send(msg, channel))
 
     def shell(self, name: str, timeout: float | None = None, **content) -> Awaitable[dict]:
-        "Send a named request on the `shell` channel."
+        "Send a named request on the `shell` channel with `**content` as payload fields (see `request`)."
         return self.request(name, content, 'shell', timeout=timeout)
 
     def control(self, name: str, timeout: float | None = None, **content) -> Awaitable[dict]:
-        "Send a named request on the `control` channel."
+        "Send a named request on the `control` channel with `**content` as payload fields (see `request`)."
         return self.request(name, content, 'control', timeout=timeout)
 
     async def complete(self, code: str, cursor_pos: int | None = None, timeout: float | None = 15) -> tuple[list[str], int]:
@@ -152,11 +161,24 @@ class RouterOps:
         if parent == self._last_stdin_req: self._last_stdin_req = None
         self.send(self.session.msg('input_reply', dict(value=string), parent=parent), 'stdin')
 
-    def comm_open(self, target_name: str, comm_id: str, data: dict | None = None, buffers: list | None = None, metadata: dict | None = None) -> str:
+    def comm_open(
+        self,
+        target_name: str,             # Registered kernel comm target name
+        comm_id: str,                 # Unique comm identifier
+        data: dict | None = None,     # Initial JSON payload
+        buffers: list | None = None,  # Optional binary buffer frames
+        metadata: dict | None = None, # Optional message metadata dict
+    ) -> str:                         # Generated `msg_id`
         "Send a fire-and-forget `comm_open` message on the `shell` channel."
         return self._comm_send('comm_open', dict(comm_id=comm_id, target_name=target_name, data=data or {}), buffers, metadata)
 
-    def comm_msg(self, comm_id: str, data: dict | None = None, buffers: list | None = None, metadata: dict | None = None) -> str:
+    def comm_msg(
+        self,
+        comm_id: str,                 # Existing comm identifier
+        data: dict | None = None,     # JSON payload
+        buffers: list | None = None,  # Optional binary buffer frames
+        metadata: dict | None = None, # Optional message metadata dict
+    ) -> str:                         # Generated `msg_id`
         "Send a fire-and-forget `comm_msg` on the `shell` channel (comms never return replies)."
         return self._comm_send('comm_msg', dict(comm_id=comm_id, data=data or {}), buffers, metadata)
 

@@ -77,7 +77,13 @@ if asyncio.iscoroutine({vname}): {vname} = await {vname}
         try: return try_eval(res, typ) if literal_ else res
         except Exception as e: return str(e)
 
-    async def eval_expr(self, expr: str, code: str = '', timeout: float | None = 10, **kw):
+    async def eval_expr(
+        self,
+        expr: str,                    # Python expression evaluated in the kernel
+        code: str = '',               # Optional code executed before evaluating `expr`
+        timeout: float | None = 10,   # Reply timeout in seconds
+        **kw,                         # Extra keyword arguments forwarded to `user_exprs` and `reply`
+    ):                                # Parsed literal via `parse_expr`, or raw `text/plain` repr
         "Evaluate `expr` in the kernel (optionally after `code`), raising `EvalError` if either step fails."
         cts = await self.user_exprs({'_': expr}, code, timeout=timeout, **kw)
         if cts['status'] != 'ok': raise EvalError(f"{cts.get('ename')}: {cts.get('evalue')}")
@@ -85,11 +91,24 @@ if asyncio.iscoroutine({vname}): {vname} = await {vname}
         if r.get('status') != 'ok': raise EvalError(f"{r.get('ename')}: {r.get('evalue')}")
         return parse_expr(r['data']['text/plain'])
 
-    async def user_exprs(self, exprs: dict[str, str], code: str = '', timeout: float | None = 10, **kw) -> dict:
+    async def user_exprs(
+        self,
+        exprs: dict[str, str],      # Mapping of result key to Python expression evaluated in the kernel
+        code: str = '',             # Optional code executed in the same `execute_request`
+        timeout: float | None = 10, # Reply timeout in seconds
+        **kw,                       # Extra keyword arguments forwarded to `reply`
+    ) -> dict:                      # Raw `execute_reply` `content` dict with unparsed `user_expressions`
         "Run `code` and evaluate `exprs` in one round trip with `store_history=False`."
         return (await self.reply(code, user_expressions=exprs, timeout=timeout, store_history=False, **kw))['content']
 
-    async def ipy(self, meth: str, *args, sidecar_: bool = True, timeout_: float = 5, **kwargs):
+    async def ipy(
+        self,
+        meth: str,              # Method name on `get_ipython()`
+        *args,                  # Positional arguments forwarded to `eval`
+        sidecar_: bool = True,  # Run on the persistent `"sidecar"` subshell
+        timeout_: float = 5,    # Reply timeout in seconds
+        **kwargs,               # Keyword arguments forwarded to `eval`
+    ):                          # Reconstructed return value from `eval`
         "Call `get_ipython().<meth>(*args, **kwargs)` serialized behind a per-client lock after `_pre_ipy()`."
         if not hasattr(self, '_ipylock'): self._ipylock = asyncio.Lock()
         self._pre_ipy()
@@ -100,11 +119,11 @@ if asyncio.iscoroutine({vname}): {vname} = await {vname}
         return await self.eval(nm, call_=False, sidecar_=sidecar_, timeout_=60)
 
     def xpush(self, sidecar_: bool = True, **kwargs):
-        "Bind `kwargs` in the kernel's user namespace via fire-and-forget `get_ipython().push(...)`."
+        "Bind `kwargs` (serialized via `repr`) in the kernel's user namespace via fire-and-forget `get_ipython().push(...)`, returning the `msg_id` from `execute`."
         return self.execute(f'get_ipython().push({kwargs!r})', subshell_id='sidecar' if sidecar_ else None)
 
     def xenv(self, **kw) -> None:
-        "Set `kw` entries in the kernel's `os.environ` via fire-and-forget `execute`."
+        "Set `kw` entries (values coerced with `str`) in the kernel's `os.environ` via fire-and-forget `execute`."
         code = 'import os as __os\n'
         code += '\n'.join(f'__os.environ[{k!r}]={str(v)!r}' for k, v in kw.items())
         self.execute(code)
@@ -114,7 +133,7 @@ if asyncio.iscoroutine({vname}): {vname} = await {vname}
         raise NotImplementedError
 
     def execute(self, code: str, **kw):
-        "Transport seam implemented by subclasses: send `code` without awaiting a reply."
+        "Transport seam implemented by subclasses: send `code` without awaiting a reply, returning the generated `msg_id`."
         raise NotImplementedError
 
     def _pre_ipy(self): pass   # liveness hook: transports may raise their dead-kernel error here
