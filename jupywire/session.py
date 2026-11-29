@@ -1,8 +1,6 @@
 r"""Jupyter protocol 5.3 message construction, HMAC signing, ZMQ frame serialization, and websocket framing without traitlets.
 
-```python
-from jupywire.session import Session
-
+```{python}
 sess = Session(key=b"secret")
 m = sess.msg("execute_request", {"code": "1 + 1", "silent": False})
 frames = sess.serialize(m)
@@ -249,3 +247,12 @@ def json_packer(obj) -> bytes:
 def _bytes(m) -> bytes:
     "A frame as bytes, whether it arrived as bytes or a non-copying frame (e.g. zmq.Frame), without importing any transport."
     return m if isinstance(m, bytes) else m.bytes
+
+
+r"""#| hide
+```{python}
+_m = {"header": {"msg_id": "1", "msg_type": "display_data"}, "parent_header": {}, "metadata": {}, "content": {}, "buffers": [b"abc"]}
+_rt = from_frame(to_frame(_m))
+assert _rt["header"]["msg_id"] == "1" and bytes(_rt["buffers"][0]) == b"abc"
+```
+"""
