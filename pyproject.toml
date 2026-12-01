@@ -28,7 +28,7 @@ dev = [
   "jupyter_client>=8.0",
 ]
 
-[project.entry-points.nbdev]
+[project.entry-points.fastship]
 jupywire = "jupywire._modidx:d"
 [tool.pytest.ini_options]
 addopts = "-p asyncio -p timeout"
