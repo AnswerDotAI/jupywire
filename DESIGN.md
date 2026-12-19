@@ -48,7 +48,7 @@ The deadline is fixed at send time, as for `run`. The stdin default is `run`'s. 
 
 ## The named sidecar
 
-Reentrant service calls should not overtake the main shell queue or require the running cell to make that queue concurrent. `EvalOps` tags them with `subshell_id='sidecar'`; kernmini creates a missing named subshell when the first tagged request arrives. Its small `ipyfuncs` service methods and variable operations (`xpush`, `get_vars`, `eval_exprs`, and `retr`) use that serial lane by default. Ordinary `eval` remains on the serial main shell unless explicitly routed.
+Reentrant variable operations should not overtake the main shell queue or require the running cell to make that queue concurrent. `EvalOps` tags them with `subshell_id='sidecar'`; kernmini creates a missing named subshell when the first tagged request arrives. `xpush` and `retr` use that serial lane by default. Ordinary `eval` remains on the serial main shell unless explicitly routed.
 
 ## A first route()
 

@@ -37,7 +37,7 @@ The transport must supply `execute`, `send`, and a `session`. Its read loop pass
 
 ## Evaluation and variables
 
-`EvalOps` provides `eval`, `ipy`, the `ipyfuncs` service methods, `retr`, `eval_expr`, and `user_exprs`. It also provides `xpush` and `xenv` for synchronous fire-and-forget calls.
+`EvalOps` provides `eval`, `retr`, `eval_expr`, and `user_exprs`. It also provides `xpush` and `xenv` for synchronous fire-and-forget calls.
 
 These operations use the client's `reply` or `execute` method. `reply` waits for a shell reply. `execute` sends without awaiting a reply.
 
