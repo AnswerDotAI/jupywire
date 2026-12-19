@@ -1,6 +1,6 @@
 r"""High-level kernel evaluation, expression parsing, and namespace helpers over a client's `reply` and `execute` seams.
 
-`EvalOps` is a mixin for kernel clients (such as `conkernelclient.ConKernelClient` and `jupyasyncclient.JupyAsyncKernelClient`) that supply `reply(code, user_expressions=, timeout=, **kw)` and `execute(code, **kw)`. Pass `sidecar_=True` to route small out-of-band calls through the kernel's persistent `sidecar` subshell while the main shell is busy (`ipy`, `retr`, `xpush`, and the `ipyfuncs` service methods default `sidecar_=True`; `eval` defaults `sidecar_=False`).
+`EvalOps` is a mixin for kernel clients (such as `conkernelclient.ConKernelClient` and `jupyasyncclient.JupyAsyncKernelClient`) that supply `reply(code, user_expressions=, timeout=, **kw)` and `execute(code, **kw)`. Pass `sidecar_=True` to route small out-of-band calls through the kernel's persistent `sidecar` subshell while the main shell is busy (`retr` and `xpush` default `sidecar_=True`; `eval` defaults `sidecar_=False`).
 
 ```python
 val = await client.eval_expr("len(df)")
@@ -14,7 +14,6 @@ client.xenv(LOG_LEVEL="DEBUG")
 # - order: 4
 # - title: Evaluation helpers
 
-import asyncio
 from ast import literal_eval
 from fastcore.utils import rtoken_hex, nested_idx
 from fastcore.ansi import strip_ansi
@@ -31,9 +30,9 @@ _prims = str, int, float, complex, bool, tuple, list, dict, set, frozenset
 
 
 class EvalOps:
-    """Mixin adding remote evaluation, `get_ipython()` service calls, and fire-and-forget namespace writes over `reply` and `execute`.
+    """Mixin adding remote evaluation and fire-and-forget namespace writes over `reply` and `execute`.
 
-    Subclasses implement `reply` and `execute`, and may override `_pre_ipy()` as a liveness check before `ipy` calls. Generated `ipyfuncs` helpers (`user_items`, `get_vars`, `eval_exprs`, `get_schemas`, `publish`, `ranked_complete`, `sig_help`) delegate through `ipy`.
+    Subclasses implement `reply` and `execute`.
     """
 
     async def eval(
@@ -101,19 +100,6 @@ if asyncio.iscoroutine({vname}): {vname} = await {vname}
         "Run `code` and evaluate `exprs` in one round trip with `store_history=False`."
         return (await self.reply(code, user_expressions=exprs, timeout=timeout, store_history=False, **kw))['content']
 
-    async def ipy(
-        self,
-        meth: str,              # Method name on `get_ipython()`
-        *args,                  # Positional arguments forwarded to `eval`
-        sidecar_: bool = True,  # Run on the persistent `"sidecar"` subshell
-        timeout_: float = 5,    # Reply timeout in seconds
-        **kwargs,               # Keyword arguments forwarded to `eval`
-    ):                          # Reconstructed return value from `eval`
-        "Call `get_ipython().<meth>(*args, **kwargs)` serialized behind a per-client lock after `_pre_ipy()`."
-        if not hasattr(self, '_ipylock'): self._ipylock = asyncio.Lock()
-        self._pre_ipy()
-        async with self._ipylock: return await self.eval('get_ipython().' + meth, sidecar_=sidecar_, timeout_=timeout_, *args, **kwargs)
-
     async def retr(self, nm: str, sidecar_: bool = True):
         "Retrieve a single kernel variable value without calling it."
         return await self.eval(nm, call_=False, sidecar_=sidecar_, timeout_=60)
@@ -135,19 +121,6 @@ if asyncio.iscoroutine({vname}): {vname} = await {vname}
     def execute(self, code: str, **kw):
         "Transport seam implemented by subclasses: send `code` without awaiting a reply, returning the generated `msg_id`."
         raise NotImplementedError
-
-    def _pre_ipy(self): pass   # liveness hook: transports may raise their dead-kernel error here
-
-
-def _mk_ipy(meth):
-    async def f(self, *args, **kwargs): return await self.ipy(meth, *args, **kwargs)
-    f.__name__, f.__qualname__ = meth, f"EvalOps.{meth}"
-    f.__doc__ = f"Call `get_ipython().{meth}(*args, **kwargs)` through `EvalOps.ipy`."
-    setattr(EvalOps, meth, f)
-
-
-_ipy_funcs = ['user_items', 'get_vars', 'eval_exprs', 'get_schemas', 'publish', 'ranked_complete', 'sig_help']
-for o in _ipy_funcs: _mk_ipy(o)
 
 
 """## Exceptions and helpers"""
