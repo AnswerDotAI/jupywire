@@ -4,7 +4,6 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jupywire"
-dynamic = ["version"]
 description = "Minimal Jupyter protocol commons: wire-format sessions and kernel-client call conventions"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -16,6 +15,7 @@ classifiers = [
 ]
 
 dependencies = ['fastcore>=2.2.17']
+version = "0.1.16"
 
 [project.optional-dependencies]
 dev = [
@@ -40,8 +40,5 @@ timeout = 60
 Homepage = "https://github.com/AnswerDotAI/jupywire"
 
 Documentation = "https://AnswerDotAI.github.io/jupywire/"
-[tool.setuptools.dynamic]
-version = { attr = "jupywire.__version__" }
-
 [tool.setuptools.packages.find]
 include = ["jupywire"]
