@@ -125,10 +125,14 @@ async def test_stdin_ownership_and_recovery_story():
     caller.set('cell')
     gen = kc.run('input()', msg_id='input', on_stdin=answer)
     caller.set('transport')
+    manual = _msg('input_request', 'other', 'stdin')
+    kc.route(manual)
     req = _msg('input_request', 'input', 'stdin', prompt='who? ')
     kc.route(req)
     await asyncio.wait_for(started.wait(), 1)
-    assert kc.sent[-1][2]['allow_stdin'] and seen == [req]
+    assert kc.sent[-1][2]['allow_stdin'] and seen == [manual, req]
+    kc.input('manual answer')
+    assert kc.sent_msgs[-1][1]['parent_header']['msg_id'] == manual['header']['msg_id']
     stdin_task, = kc.runs['input'].stdin_tasks
     control = kc.control('interrupt_request')  # routing stays live while the input callback is suspended
     kc.route(_msg('interrupt_reply', kc.sent_msgs[-1][1]['header']['msg_id'], 'control', status='ok'))
@@ -209,6 +213,8 @@ async def test_protocol_requests_story():
         kc.route(_msg(name.replace('_request', '_reply'), sent['msg_id'], 'shell', **content))
         assert await task == expected
     wait = kc.request('kernel_info_request', channel='control', msg_id='fixed')
+    sent = kc.sent_msgs[-1][1]
+    assert sent['msg_id'] == sent['header']['msg_id'] == 'fixed'
     kc.route(_msg('status', 'fixed', execution_state='busy'))
     assert 'fixed' in kc.replies  # iopub is not a control reply
     kc.route(_msg('kernel_info_reply', 'fixed', 'control'))

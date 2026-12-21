@@ -31,6 +31,7 @@ def test_authenticated_exchange_story():
     _, fresh = ours.feed_identities(peer.serialize(peer.msg('another_reply', dict(x=1))))
     with pytest.raises(ValueError, match='Invalid Signature'): ours.deserialize([*fresh[:4], b'{"x":2}'])
     with pytest.raises(ValueError, match='Unsigned Message'): ours.deserialize([b'', *fresh[1:]])
+    assert ours.deserialize(fresh)['content'] == dict(x=1)
     assert Session().sign(frames[4:8]) != Session().sign(frames[4:8])
     unsigned = Session(key=b'')
     _, body = unsigned.feed_identities(unsigned.serialize(unsigned.msg('status', dict(execution_state='idle'))))
@@ -66,3 +67,8 @@ def test_connection_file_story(tmp_path):
     assert len(set(ports)) == 5 and all(port > 0 for port in ports)
     assert [getattr(client, name) for name in names] == ports
     assert client.ip == '127.0.0.1' and client.transport == 'tcp' and client.session.key == b'secret'
+
+    path.chmod(0o644)
+    _, ipc = write_connection_file(str(path), transport='ipc', ip=str(tmp_path/'sock'), control_port=1)
+    assert len({ipc[k] for k in names}) == 5
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600

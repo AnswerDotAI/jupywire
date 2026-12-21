@@ -17,6 +17,7 @@ Methods raise `ValueError` for unsupported signature schemes or digests, missing
 
 import hashlib, hmac, json, os, struct, uuid
 from datetime import datetime, timezone
+from itertools import pairwise
 from fastcore.basics import xdumps, revive_dates
 from fastcore.nbio import jupyter_json_default
 
@@ -87,12 +88,9 @@ class Session:
         elif isinstance(content, dict): content = self.pack(content)
         elif isinstance(content, str): content = content.encode("utf8")
         elif not isinstance(content, bytes): raise TypeError(f"content incorrect type: {type(content)}")
-        real_message = [self.pack(msg["header"]), self.pack(msg["parent_header"]), self.pack(msg["metadata"]), content]
-        to_send = list(ident) if isinstance(ident, list) else [ident] if ident is not None else []
-        to_send.append(DELIM)
-        to_send.append(self.sign(real_message))
-        to_send.extend(real_message)
-        return to_send
+        packed = [self.pack(msg[k]) for k in ('header', 'parent_header', 'metadata')] + [content]
+        ids = [] if ident is None else ident if isinstance(ident, list) else [ident]
+        return [*ids, DELIM, self.sign(packed), *packed]
 
     def feed_identities(
         self,
@@ -101,7 +99,7 @@ class Session:
     ) -> tuple[list[bytes], list]: # `(identities, remainder_after_delim)`
         "Split a received ZMQ frame list at `DELIM` into routing identities and message frames."
         for idx, m in enumerate(msg_list):
-            if _bytes(m) == DELIM: return [bytes(_bytes(i)) for i in msg_list[:idx]], msg_list[idx + 1:]
+            if _bytes(m) == DELIM: return [_bytes(i) for i in msg_list[:idx]], msg_list[idx + 1:]
         raise ValueError("DELIM not in msg_list")
 
     def deserialize(
@@ -114,19 +112,16 @@ class Session:
 
         Trailing frames beyond element 5 are returned under `buffers` as `memoryview` objects.
         """
-        msg_list = [_bytes(m) for m in msg_list[:5]] + list(msg_list[5:])
+        if len(msg_list) < 5: raise TypeError("malformed message, must have at least 5 elements")
+        signature, *packed = map(_bytes, msg_list[:5])
         if self.auth is not None:
-            signature = msg_list[0]
             if not signature: raise ValueError("Unsigned Message")
             if signature in self.digest_history: raise ValueError("Duplicate Signature: %r" % signature)
-            if content: self._add_digest(signature)  # only record when unpacking, not peeking
-            if not hmac.compare_digest(signature, self.sign(msg_list[1:5])): raise ValueError("Invalid Signature: %r" % signature)
-        if len(msg_list) < 5: raise TypeError("malformed message, must have at least 5 elements")
-        header = self.unpack(msg_list[1])
-        content_v = self.unpack(msg_list[4]) if content else msg_list[4]
-        bufs = [memoryview(_bytes(b)) for b in msg_list[5:]]
-        return dict(header=header, msg_id=header["msg_id"], msg_type=header["msg_type"], parent_header=self.unpack(msg_list[2]),
-            metadata=self.unpack(msg_list[3]), content=content_v, buffers=bufs)
+            if not hmac.compare_digest(signature, self.sign(packed)): raise ValueError("Invalid Signature: %r" % signature)
+            if content: self._add_digest(signature)
+        header, parent, metadata = map(self.unpack, packed[:3])
+        return dict(header=header, msg_id=header["msg_id"], msg_type=header["msg_type"], parent_header=parent, metadata=metadata,
+            content=self.unpack(packed[3]) if content else packed[3], buffers=[memoryview(_bytes(b)) for b in msg_list[5:]])
 
     def sign(
         self,
@@ -181,10 +176,10 @@ def to_frame(msg: dict) -> str | bytes:
 def from_frame(data: str | bytes) -> dict:
     "Decode a Jupyter websocket text or binary frame into a message dict with `buffers` as `memoryview`s."
     if not isinstance(data, (bytes, bytearray)): return {"buffers": [], **loads(data)}
-    n = struct.unpack("!I", data[:4])[0]
-    offs = [*struct.unpack(f"!{n}I", data[4:4 * (n + 1)]), None]
-    body, *bufs = [data[a:b] for a, b in zip(offs[:-1], offs[1:])]
-    return {**loads(body.decode("utf8")), "buffers": [memoryview(b) for b in bufs]}
+    n, = struct.unpack_from("!I", data)
+    offsets = struct.unpack_from(f"!{n}I", data, 4)
+    body, *buffers = (data[a:b] for a,b in pairwise((*offsets, len(data))))
+    return dict(loads(body.decode("utf8")), buffers=[memoryview(b) for b in buffers])
 
 
 """## Helpers"""

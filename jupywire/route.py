@@ -49,7 +49,7 @@ class RouterOps:
         msg.setdefault('msg_type', msg.get('header', {}).get('msg_type'))
         msg.setdefault('buffers', [])
         self._route(msg)
-        return self._jmsg(msg)
+        if self.on_jmsg is not None: return self.on_jmsg(msg)
 
     def run(
         self,
@@ -69,7 +69,7 @@ class RouterOps:
         if timeout is None: timeout = self.default_timeout
         end = None if timeout is None else asyncio.get_running_loop().time() + timeout
         r = self.runs[mid] = dict2obj(mid=mid, q=asyncio.Queue(), got_reply=False, got_idle=False, on_stdin=on_stdin,
-            stdin_tasks=set(), error=None, stdin_context=contextvars.copy_context() if on_stdin else None)
+            stdin_tasks=set(), error=None, stdin_context=contextvars.copy_context() if on_stdin is not None else None)
         try: self.execute(code, msg_id=mid, allow_stdin=allow_stdin, **kw)
         except BaseException:
             self.runs.pop(mid, None)
@@ -110,13 +110,21 @@ class RouterOps:
         subshell_id: str | None = None, # Optional target subshell ID placed in `header`
     ) -> Awaitable[dict]:             # Awaitable resolving to the matching shell or control reply message
         "Send a named Jupyter protocol request immediately and return an awaitable for its reply."
-        msg = self.session.msg(name, content or {}, metadata=metadata)
+        msg = self.session.msg(name, content, metadata=metadata)
         if buffers: msg['buffers'] = buffers
-        if msg_id: msg['header']['msg_id'] = msg_id
+        if msg_id: msg['msg_id'] = msg['header']['msg_id'] = msg_id
         if subshell_id: msg['header']['subshell_id'] = subshell_id
-        mid = msg['header']['msg_id']
-        w = self._filed(mid, timeout)
-        return self._sent_or_clean(mid, w, lambda: self.send(msg, channel))
+        if timeout is None: timeout = self.default_timeout
+        mid = msg['msg_id']
+        fut = self.replies[mid] = asyncio.get_running_loop().create_future()
+        try: self.send(msg, channel)
+        except BaseException:
+            self.replies.pop(mid, None)
+            raise
+        async def wait():
+            try: return await asyncio.wait_for(fut, timeout)
+            finally: self.replies.pop(mid, None)
+        return wait()
 
     def shell(self, name: str, timeout: float | None = None, **content) -> Awaitable[dict]:
         "Send a named request on the `shell` channel with `**content` as payload fields (see `request`)."
@@ -202,23 +210,22 @@ class RouterOps:
         self._last_stdin_req = None
 
     def _route(self, msg):
-        if msg['msg_type'] == 'status' and msg.get('content', {}).get('execution_state') == 'dead': return self._kernel_died(msg)
-        if msg['msg_type'] == 'execution_lost' or msg['msg_type'] == 'status' and msg.get('content', {}).get('execution_state') == 'restarting':
-            return self.fail_waiters(ConnectionError(msg.get('content', {}).get('error', 'kernel restarting')))
+        mt, content = msg['msg_type'], msg.get('content', {})
+        state = content.get('execution_state') if mt == 'status' else None
+        if state == 'dead': return self._kernel_died(msg)
+        if mt == 'execution_lost' or state == 'restarting': return self.fail_waiters(ConnectionError(content.get('error', 'kernel restarting')))
+
         parent = msg.get('parent_header', {}).get('msg_id')
+        r = self.runs.get(parent)
         if msg.get('channel') == 'stdin':
-            self._last_stdin_req = msg.get('header')
-            if (r := self.runs.get(parent)) is not None and r.on_stdin is not None:
+            if r is None or r.on_stdin is None: self._last_stdin_req = msg.get('header')
+            else:
                 task = asyncio.create_task(self._answer_stdin(r, msg), context=r.stdin_context.copy())
                 r.stdin_tasks.add(task)
                 task.add_done_callback(r.stdin_tasks.discard)
-            return
-        if (r := self.runs.get(parent)) is not None: return self._run_msg(parent, r, msg)
-        if msg.get('channel') in ('shell', 'control'):   # only a real reply may resolve a future, never the request's own iopub
-            if (fut := self.replies.pop(parent, None)) is not None and not fut.done(): return fut.set_result(msg)
-
-    def _jmsg(self, msg):
-        if self.on_jmsg is not None: return self.on_jmsg(msg)
+        elif r is not None: self._run_msg(r, msg)
+        elif msg.get('channel') in ('shell', 'control'):
+            if (fut := self.replies.pop(parent, None)) is not None and not fut.done(): fut.set_result(msg)
 
     async def _answer_stdin(self, r, msg):
         "Call this run's stdin handler and send its answer to the requesting kernel."
@@ -231,38 +238,20 @@ class RouterOps:
             try: await self.control('interrupt_request')
             except Exception: r.q.put_nowait(_END)
 
-    def _run_msg(self, parent, r, msg):
+    def _run_msg(self, r, msg):
         "Fold one message into its run: enqueue for its generator, and end the stream on reply plus idle."
         r.q.put_nowait(msg)
         mt = msg['msg_type']
         if mt == 'execute_reply': r['got_reply'] = True
         if mt == 'status' and msg['content'].get('execution_state') == 'idle': r['got_idle'] = True
         if r.got_reply and r.got_idle:
-            self.runs.pop(parent)
+            self.runs.pop(r.mid)
             r.q.put_nowait(_END)
 
     def _kernel_died(self, msg):
         "Fail every waiter and run, then notify `on_dead`."
         self.fail_waiters(DeadKernelError('kernel died'))
         if self.on_dead is not None: self.on_dead(msg)
-
-    def _filed(self, mid, timeout=None):
-        "File a reply future for `mid` and return its awaitable; file before sending, so no reply can slip past. A None `timeout` falls back to the client's `default_timeout`."
-        if timeout is None: timeout = self.default_timeout
-        fut = self.replies[mid] = asyncio.get_running_loop().create_future()
-        async def _wait():
-            try: return await asyncio.wait_for(fut, timeout)
-            finally: self.replies.pop(mid, None)
-        return _wait()
-
-    def _sent_or_clean(self, mid, w, f):
-        "Run the send `f`; a failed send pops the entry and closes the unawaited waiter."
-        try: f()
-        except BaseException:
-            self.replies.pop(mid, None)
-            w.close()
-            raise
-        return w
 
     async def _run_gen(self, r, end):
         try:
@@ -276,7 +265,7 @@ class RouterOps:
             self.runs.pop(r.mid, None)
             for task in r.stdin_tasks: task.cancel()
 
-    def _comm_send(self, name, content, buffers=None, metadata=None):
+    def _comm_send(self, name, content, buffers, metadata):
         msg = self.session.msg(name, content, metadata=metadata)
         if buffers: msg['buffers'] = buffers
         self.send(msg, 'shell')
