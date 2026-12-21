@@ -1,5 +1,16 @@
 <!-- do not remove -->
 
+## 0.1.16
+
+### New Features
+
+- Remove deprecated ipyfuncs wrappers from EvalOps ([#19](https://github.com/AnswerDotAI/jupywire/pull/19)), thanks to [@jph00](https://github.com/jph00)
+
+### Bug Fixes
+
+- Fix channel allocation and request routing ([#20](https://github.com/AnswerDotAI/jupywire/pull/20)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.15
 
 ### New Features
