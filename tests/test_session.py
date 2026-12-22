@@ -15,7 +15,8 @@ def test_authenticated_exchange_story():
     ours, peer = Session(key=b'secret'), JCSession(key=b'secret')
     content = dict(data={'image/png': b'xy'}, when=date(2026, 1, 2), tags={'a'}, at=datetime(2026, 1, 2, tzinfo=timezone.utc))
     request = ours.msg('display_data', content, metadata=dict(cell='one'))
-    frames = ours.serialize(request, ident=[b'router', b'kernel']) + [b'raw buffer']
+    request['buffers'] = [memoryview(b'raw buffer')]
+    frames = ours.serialize(request, ident=[b'router', b'kernel'])
     assert frames[2] == DELIM and ours.sign(frames[4:8]) == peer.sign(frames[4:8])
     ids, body = peer.feed_identities(frames)
     got = peer.deserialize(body)
@@ -23,18 +24,19 @@ def test_authenticated_exchange_story():
     assert got['content'] == dict(data={'image/png': 'eHk='}, when='2026-01-02', tags=['a'], at='2026-01-02T00:00:00Z')
     assert bytes(got['buffers'][0]) == b'raw buffer'
     reply = peer.msg('display_reply', content, parent=got)
-    ids, body = ours.feed_identities(peer.serialize(reply, ident=b'kernel') + [b'return buffer'])
-    received = ours.deserialize(body)
+    frames = list(map(memoryview, peer.serialize(reply, ident=b'kernel') + [b'return buffer']))
+    ids, received = ours.deserialize(frames)
     assert ids == [b'kernel'] and received['parent_header']['msg_id'] == request['msg_id']
     assert received['content'] == got['content'] and bytes(received['buffers'][0]) == b'return buffer'
-    with pytest.raises(ValueError, match='Duplicate Signature'): ours.deserialize(body)
-    _, fresh = ours.feed_identities(peer.serialize(peer.msg('another_reply', dict(x=1))))
-    with pytest.raises(ValueError, match='Invalid Signature'): ours.deserialize([*fresh[:4], b'{"x":2}'])
-    with pytest.raises(ValueError, match='Unsigned Message'): ours.deserialize([b'', *fresh[1:]])
-    assert ours.deserialize(fresh)['content'] == dict(x=1)
-    assert Session().sign(frames[4:8]) != Session().sign(frames[4:8])
+    with pytest.raises(ValueError, match='Duplicate Signature'): ours.deserialize(frames)
+    fresh = peer.serialize(peer.msg('another_reply', dict(x=1)))
+    with pytest.raises(ValueError, match='Invalid Signature'): ours.deserialize([*fresh[:-1], b'{"x":2}'])
+    with pytest.raises(ValueError, match='Unsigned Message'): ours.deserialize([DELIM,b'', *fresh[2:]])
+    assert ours.deserialize(fresh, content=False)[1]['content'] == fresh[-1]
+    assert ours.deserialize(fresh)[1]['content'] == dict(x=1)
+    assert Session().sign(fresh[2:]) != Session().sign(fresh[2:])
     unsigned = Session(key=b'')
-    _, body = unsigned.feed_identities(unsigned.serialize(unsigned.msg('status', dict(execution_state='idle'))))
+    _, body = peer.feed_identities(unsigned.serialize(unsigned.msg('status', dict(execution_state='idle'))))
     assert body[0] == b'' and JCSession(key=b'').deserialize(body)['content']['execution_state'] == 'idle'
 
 
