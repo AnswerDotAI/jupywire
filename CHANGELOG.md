@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.17
+
+### New Features
+
+- Serialize and deserialize complete Jupyter ZMQ messages ([#21](https://github.com/AnswerDotAI/jupywire/pull/21)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.16
 
 ### New Features
