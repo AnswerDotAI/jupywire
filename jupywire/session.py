@@ -4,20 +4,19 @@ r"""Jupyter protocol 5.3 message construction, HMAC signing, ZMQ frame serializa
 sess = Session(key=b"secret")
 m = sess.msg("execute_request", {"code": "1 + 1", "silent": False})
 frames = sess.serialize(m)
-idents, rest = sess.feed_identities(frames)
-decoded = sess.deserialize(rest)
+idents, decoded = sess.deserialize(frames)
 ```
 
 Adapted from `jupyter_client.session` (BSD-3-Clause, Copyright (c) Jupyter Development Team; see the README Credits section) and wire-compatible with it: identical `<IDS|MSG>` delimiter, hex HMAC signature, header/parent/metadata/content JSON frames, raw trailing buffer frames, and `"Duplicate Signature"` replay check. Deliberate simplifications do not alter wire bytes: header dates stay ISO-8601 strings on `deserialize`, protocol v4 adaptation and fork guards are omitted, and socket `send`/`recv` live on transports.
 
-Methods raise `ValueError` for unsupported signature schemes or digests, missing `DELIM`, unsigned/duplicate/invalid signatures, or non-string dict entries; `extract_header` raises `KeyError` when a dict has neither `header` nor `msg_id`; and `serialize`/`deserialize` raise `TypeError` for invalid content types or frame lists shorter than five elements.
+Methods raise `ValueError` for unsupported signature schemes or digests, missing `DELIM`, unsigned/duplicate/invalid signatures, or non-string dict entries; `extract_header` raises `KeyError` when a dict has neither `header` nor `msg_id`; and `serialize`/`deserialize` raise `TypeError` for invalid content types or messages with fewer than five frames after `DELIM`.
 """
 # - order: 1
 # - title: Wire protocol sessions
 
 import hashlib, hmac, json, os, struct, uuid
 from datetime import datetime, timezone
-from itertools import pairwise
+from itertools import pairwise, takewhile
 from fastcore.basics import xdumps, revive_dates
 from fastcore.nbio import jupyter_json_default
 
@@ -35,7 +34,7 @@ protocol_version = "5.3"
 class Session:
     """Build, HMAC-sign, serialize, and deserialize Jupyter protocol messages for one identity.
 
-    Create one `Session` per client or kernel identity. Call `msg` to construct a message dict, `serialize` to sign and pack ZMQ frames, and `feed_identities` followed by `deserialize` to verify and unpack inbound frames.
+    Create one `Session` per client or kernel identity. Call `msg` to construct a message dict, `serialize` to sign and pack ZMQ frames, and `deserialize` to verify and unpack inbound frames.
     """
 
     def __init__(
@@ -81,7 +80,7 @@ class Session:
         self,
         msg: dict,                                    # Message dict from `msg` (`content` may be `dict`, `str`, `bytes`, or `None`)
         ident: list[bytes] | bytes | None = None,     # Optional ZMQ routing identity frame(s) prepended before `DELIM`
-    ) -> list[bytes]:                                 # `[ident..., DELIM, signature, p_header, p_parent, p_metadata, p_content]`
+    ) -> list[bytes]:                                 # `[ident..., DELIM, signature, p_header, p_parent, p_metadata, p_content, *buffers]`
         "Sign and pack `msg` into a list of ZMQ wire frames."
         content = msg.get("content", {})
         if content is None: content = self.pack({})
@@ -90,38 +89,27 @@ class Session:
         elif not isinstance(content, bytes): raise TypeError(f"content incorrect type: {type(content)}")
         packed = [self.pack(msg[k]) for k in ('header', 'parent_header', 'metadata')] + [content]
         ids = [] if ident is None else ident if isinstance(ident, list) else [ident]
-        return [*ids, DELIM, self.sign(packed), *packed]
-
-    def feed_identities(
-        self,
-        msg_list: list,            # Raw ZMQ frame list containing `DELIM`
-        copy: bool = True,         # Retained for `jupyter_client` signature parity
-    ) -> tuple[list[bytes], list]: # `(identities, remainder_after_delim)`
-        "Split a received ZMQ frame list at `DELIM` into routing identities and message frames."
-        for idx, m in enumerate(msg_list):
-            if _bytes(m) == DELIM: return [_bytes(i) for i in msg_list[:idx]], msg_list[idx + 1:]
-        raise ValueError("DELIM not in msg_list")
+        return [*ids, DELIM, self.sign(packed), *packed, *map(bytes, msg.get('buffers', ()))]
 
     def deserialize(
         self,
-        msg_list: list,       # `[signature, p_header, p_parent, p_metadata, p_content, *buffers]` after `feed_identities`
+        msg_list: list,       # Complete ZMQ frames as returned by `serialize`
         content: bool = True, # Unpack JSON `content` and record signature in replay history (`False` peeks raw bytes without recording)
-        copy: bool = True,    # Retained for `jupyter_client` signature parity
-    ) -> dict:                # Message dict with `header`, `msg_id`, `msg_type`, `parent_header`, `metadata`, `content`, `buffers`
-        """Verify the HMAC signature and unpack ZMQ message frames into a message dict.
-
-        Trailing frames beyond element 5 are returned under `buffers` as `memoryview` objects.
-        """
+    ) -> tuple[list[bytes], dict]: # Routing identities and message dict, with trailing frames as `memoryview` buffers
+        "Split a complete ZMQ frame list at `DELIM`, verify the signature and unpack the message."
+        ids = list(takewhile(lambda frame: frame != DELIM, map(bytes, msg_list)))
+        if len(ids)==len(msg_list): raise ValueError("DELIM not in msg_list")
+        msg_list = msg_list[len(ids)+1:]
         if len(msg_list) < 5: raise TypeError("malformed message, must have at least 5 elements")
-        signature, *packed = map(_bytes, msg_list[:5])
+        signature, *packed = map(bytes, msg_list[:5])
         if self.auth is not None:
             if not signature: raise ValueError("Unsigned Message")
             if signature in self.digest_history: raise ValueError("Duplicate Signature: %r" % signature)
             if not hmac.compare_digest(signature, self.sign(packed)): raise ValueError("Invalid Signature: %r" % signature)
             if content: self._add_digest(signature)
         header, parent, metadata = map(self.unpack, packed[:3])
-        return dict(header=header, msg_id=header["msg_id"], msg_type=header["msg_type"], parent_header=parent, metadata=metadata,
-            content=self.unpack(packed[3]) if content else packed[3], buffers=[memoryview(_bytes(b)) for b in msg_list[5:]])
+        return ids,dict(header=header, msg_id=header["msg_id"], msg_type=header["msg_type"], parent_header=parent, metadata=metadata,
+            content=self.unpack(packed[3]) if content else packed[3], buffers=[memoryview(b) for b in msg_list[5:]])
 
     def sign(
         self,
@@ -130,7 +118,7 @@ class Session:
         "Compute the hex HMAC digest over the four packed message frames."
         if self.auth is None: return b""
         h = self.auth.copy()
-        for m in msg_list: h.update(_bytes(m))
+        for m in msg_list: h.update(m)
         return h.hexdigest().encode()
 
     def msg_header(self, msg_type: str) -> dict:
@@ -220,8 +208,3 @@ def utcnow() -> datetime: return datetime.now(timezone.utc)
 def json_packer(obj) -> bytes:
     return json.dumps(obj, default=jupyter_json_default, ensure_ascii=False, allow_nan=False,
         separators=(",", ":")).encode("utf8", errors="surrogateescape")
-
-
-def _bytes(m) -> bytes:
-    "A frame as bytes, whether it arrived as bytes or a non-copying frame (e.g. zmq.Frame), without importing any transport."
-    return m if isinstance(m, bytes) else m.bytes
