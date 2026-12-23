@@ -23,7 +23,7 @@ pip install jupywire
 
 - `reply()` awaits one `execute_reply`.
 - `run()` sends the execution request when called. It returns an async generator of every message caused by that execution.
-- `exec_outs` collects the results from `run` and returns a list of rendered results.
+- `exec_outs` returns the final notebook outputs, applying clears, display updates and stream merging.
 
 `run` uses each return value from `on_stdin` to send an `input_reply` with the correct parent. `allow_stdin` defaults to whether an `on_stdin` hook is present. Pass `allow_stdin=True` without a hook to handle prompts through the application's `on_jmsg` callback.
 

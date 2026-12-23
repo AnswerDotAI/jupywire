@@ -68,6 +68,8 @@ async def test_concurrent_execution_story():
 
     task = asyncio.create_task(kc.exec_outs('print(42)', msg_id='render'))
     await asyncio.sleep(0)
+    kc.route(_msg('stream', 'render', name='stdout', text='loading'))
+    kc.route(_msg('clear_output', 'render', wait=True))
     kc.route(_msg('stream', 'render', name='stdout', text='42'))
     _finish(kc, 'render')
     assert await task == [dict(output_type='stream', name='stdout', text='42')]
