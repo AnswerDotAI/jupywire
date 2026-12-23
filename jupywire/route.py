@@ -20,7 +20,7 @@ import asyncio, contextvars, inspect
 from collections.abc import AsyncIterator, Awaitable, Callable
 from queue import Empty
 from typing import Literal
-from fastcore.nbio import msg2out
+from fastcore.nbio import apply_out_msg
 from fastcore.utils import dict2obj
 
 __all__ = ["RouterOps", "JmsgQueues", "DeadKernelError", "OUTPUT_MSGS", "COMM_MSGS"]
@@ -95,8 +95,10 @@ class RouterOps:
         return _wait()
 
     async def exec_outs(self, code: str = '', **kw) -> list[dict]:
-        "Execute `code` and return its rendered `nbformat` outputs (`stream`, `display_data`, `execute_result`, `error`)."
-        return [msg2out(m) async for m in self.run(code, **kw) if m['msg_type'] in OUTPUT_MSGS]
+        "Execute `code` and return the notebook outputs after clears and display updates."
+        outs, pending = [], False
+        async for m in self.run(code, **kw): pending = apply_out_msg(outs, m, pending)
+        return outs
 
     def request(
         self,

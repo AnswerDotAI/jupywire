@@ -124,14 +124,7 @@ def _run_msg(self, parent, r, msg):
 
 `route()` pops the entry as it resolves, so a message parented to a finished run flows to `on_jmsg` like any other unmatched message. Output printed by a background thread after idle reaches the app rather than a dead entry.
 
-Many callers of `run()` want rendered outputs rather than raw messages. `exec_outs(code)` is the listified form, keeping only the output messages, converted to nbformat form by fastcore.nbio's `msg2out`:
-
-```python
-async def exec_outs(self, code, **kw):
-    return [msg2out(m) async for m in self.run(code, **kw) if m['msg_type'] in OUTPUT_MSGS]
-```
-
-`OUTPUT_MSGS` is `('stream', 'display_data', 'execute_result', 'error')`. clikernel's `execute_outs` becomes one call to `exec_outs`.
+`exec_outs(code)` returns the final notebook outputs for one execution. It passes each message from `run` to `fastcore.nbio.apply_out_msg`, which applies clears and display updates and merges adjacent writes to the same stream. Use `run` to see each original message.
 
 ## Interrupts and kernel death
 
