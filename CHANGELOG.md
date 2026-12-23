@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.18
+
+### Bug Fixes
+
+- Apply output clears and display updates in exec_outs ([#22](https://github.com/AnswerDotAI/jupywire/pull/22)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.17
 
 ### New Features
