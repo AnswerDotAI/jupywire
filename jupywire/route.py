@@ -112,10 +112,7 @@ class RouterOps:
         subshell_id: str | None = None, # Optional target subshell ID placed in `header`
     ) -> Awaitable[dict]:             # Awaitable resolving to the matching shell or control reply message
         "Send a named Jupyter protocol request immediately and return an awaitable for its reply."
-        msg = self.session.msg(name, content, metadata=metadata)
-        if buffers: msg['buffers'] = buffers
-        if msg_id: msg['msg_id'] = msg['header']['msg_id'] = msg_id
-        if subshell_id: msg['header']['subshell_id'] = subshell_id
+        msg = self._request_msg(name, content, metadata, buffers, msg_id or None, subshell_id or None)
         if timeout is None: timeout = self.default_timeout
         mid = msg['msg_id']
         fut = self.replies[mid] = asyncio.get_running_loop().create_future()
@@ -267,11 +264,17 @@ class RouterOps:
             self.runs.pop(r.mid, None)
             for task in r.stdin_tasks: task.cancel()
 
-    def _comm_send(self, name, content, buffers, metadata):
+    def _request_msg(self, name, content, metadata, buffers, msg_id=None, subshell_id=None):
         msg = self.session.msg(name, content, metadata=metadata)
         if buffers: msg['buffers'] = buffers
+        if msg_id is not None: msg['msg_id'] = msg['header']['msg_id'] = msg_id
+        if subshell_id is not None: msg['header']['subshell_id'] = subshell_id
+        return msg
+
+    def _comm_send(self, name, content, buffers, metadata):
+        msg = self._request_msg(name, content, metadata, buffers)
         self.send(msg, 'shell')
-        return msg['header']['msg_id']
+        return msg['msg_id']
 
 
 class JmsgQueues:
@@ -308,12 +311,14 @@ class JmsgQueues:
         timeout: float | None = None,    # Seconds to wait (defaults to `kc.default_timeout`)
     ) -> dict:                           # First matching message dict
         "Await the next message on `queue` matching `msg_types` and `pred`, discarding non-matching messages and raising `queue.Empty` on timeout."
+        q = self.queues[queue]
         if timeout is None: timeout = self.kc.default_timeout
         try:
             async with asyncio.timeout(timeout):
                 while True:
-                    m = await self.queues[queue].get()
-                    if (not msg_types or m['msg_type'] in msg_types) and (pred is None or pred(m)): return m
+                    m = await q.get()
+                    if msg_types and m['msg_type'] not in msg_types: continue
+                    if pred is None or pred(m): return m
         except asyncio.TimeoutError as e: raise Empty from e
 
     async def get_shell_msg(self, timeout: float | None = None) -> dict: return await self.get('shell', timeout)

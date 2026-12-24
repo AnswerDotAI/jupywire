@@ -37,10 +37,8 @@ def write_connection_file(
     Creates the file with mode `0600` because it stores the kernel signing key. On POSIX systems, sets the sticky bit on the parent directory when permissions allow.
     """
     if not ip: ip = "127.0.0.1"
-    if not fname:
-        fd, fname = tempfile.mkstemp(".json")
-        os.close(fd)
     ports = dict(shell_port=shell_port, iopub_port=iopub_port, stdin_port=stdin_port, control_port=control_port, hb_port=hb_port)
+    # Keep sockets bound until every missing port has been assigned.
     with ExitStack() as sockets:
         for name, port in ports.items():
             if port > 0: continue
@@ -54,13 +52,14 @@ def write_connection_file(
                 port = 1
                 while port in ports.values() or os.path.exists(f'{ip}-{port}'): port += 1
             ports[name] = port
-    cfg = dict(**ports, ip=ip, key=key.decode(), transport=transport, signature_scheme=signature_scheme, kernel_name=kernel_name)
-    cfg.update(kwargs)
+    cfg = dict(ports, ip=ip, key=key.decode(), transport=transport, signature_scheme=signature_scheme, kernel_name=kernel_name, **kwargs)
+    if not fname:
+        fd, fname = tempfile.mkstemp(".json")
+        os.close(fd)
     with atomic_save(fname, mode='w') as f: json.dump(cfg, f, indent=2)
-    if hasattr(stat, "S_ISVTX"):
-        # sticky-bit the parent dir, so only the owner can remove the file (EPERM etc suppressed: we may not own the dir)
-        runtime_dir = os.path.dirname(fname)
-        if runtime_dir:
-            try: os.chmod(runtime_dir, os.stat(runtime_dir).st_mode | stat.S_ISVTX)
-            except OSError: pass
+    runtime_dir = os.path.dirname(fname)
+    if runtime_dir and hasattr(stat, "S_ISVTX"):
+        # The sticky bit restricts deletion in shared directories. We may not own the directory.
+        try: os.chmod(runtime_dir, os.stat(runtime_dir).st_mode | stat.S_ISVTX)
+        except OSError: pass
     return fname, cfg
