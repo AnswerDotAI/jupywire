@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.19
+
+### New Features
+
+- Share request construction across Jupyter kernel clients ([#23](https://github.com/AnswerDotAI/jupywire/pull/23)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.18
 
 ### Bug Fixes
