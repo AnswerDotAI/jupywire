@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.20
+
+### Bug Fixes
+
+- Leave directory permissions unchanged when writing connection files ([#24](https://github.com/AnswerDotAI/jupywire/pull/24)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.19
 
 ### New Features
