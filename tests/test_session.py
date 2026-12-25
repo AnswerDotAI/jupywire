@@ -60,7 +60,7 @@ def test_websocket_framing_story():
 
 def test_connection_file_story(tmp_path, monkeypatch):
     "The persisted credentials and allocated ports load directly into a real jupyter_client."
-    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))  # Keep directory permission changes local.
+    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
     fname, cfg = write_connection_file(key=b'secret')
     path = Path(fname)
     assert stat.S_IMODE(path.stat().st_mode) == 0o600 and json.loads(path.read_text()) == cfg

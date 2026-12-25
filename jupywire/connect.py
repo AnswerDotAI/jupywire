@@ -11,7 +11,7 @@ Adapted from `jupyter_client.connect` (BSD-3-Clause, Copyright (c) Jupyter Devel
 # - order: 2
 # - title: Connection files
 
-import json, os, socket, stat, tempfile
+import json, os, socket, tempfile
 from contextlib import ExitStack
 from fastcore.xtras import atomic_save
 
@@ -34,7 +34,7 @@ def write_connection_file(
 ) -> tuple[str, dict]:                 # `(written_path, connection_dict)`
     """Write a Jupyter connection JSON file (`0600`), picking free ports for any left `0`.
 
-    Creates the file with mode `0600` because it stores the kernel signing key. On POSIX systems, sets the sticky bit on the parent directory when permissions allow.
+    Creates the file with mode `0600` because it stores the kernel signing key. Directory permissions are left to the caller.
     """
     if not ip: ip = "127.0.0.1"
     ports = dict(shell_port=shell_port, iopub_port=iopub_port, stdin_port=stdin_port, control_port=control_port, hb_port=hb_port)
@@ -56,10 +56,4 @@ def write_connection_file(
     data = json.dumps(cfg, indent=2)
     target = atomic_save(fname, mode='w') if fname else tempfile.NamedTemporaryFile('w', suffix='.json', delete=False)
     with target as f: f.write(data)
-    fname = fname or f.name
-    runtime_dir = os.path.dirname(fname)
-    if runtime_dir and hasattr(stat, "S_ISVTX"):
-        # The sticky bit restricts deletion in shared directories. We may not own the directory.
-        try: os.chmod(runtime_dir, os.stat(runtime_dir).st_mode | stat.S_ISVTX)
-        except OSError: pass
-    return fname, cfg
+    return fname or f.name, cfg
