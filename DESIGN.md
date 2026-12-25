@@ -89,10 +89,9 @@ async def _run_gen(self, r, end):
     try:
         while True:
             async with asyncio.timeout_at(end): m = await r.q.get()
-            if m is _END:
-                if r.error is not None: raise r.error
-                return
+            if m is _END: break
             yield m
+        if r.error is not None: raise r.error
     finally:
         self.runs.pop(r.mid, None)
         for task in r.stdin_tasks: task.cancel()

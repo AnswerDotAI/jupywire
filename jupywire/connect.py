@@ -53,10 +53,10 @@ def write_connection_file(
                 while port in ports.values() or os.path.exists(f'{ip}-{port}'): port += 1
             ports[name] = port
     cfg = dict(ports, ip=ip, key=key.decode(), transport=transport, signature_scheme=signature_scheme, kernel_name=kernel_name, **kwargs)
-    if not fname:
-        fd, fname = tempfile.mkstemp(".json")
-        os.close(fd)
-    with atomic_save(fname, mode='w') as f: json.dump(cfg, f, indent=2)
+    data = json.dumps(cfg, indent=2)
+    target = atomic_save(fname, mode='w') if fname else tempfile.NamedTemporaryFile('w', suffix='.json', delete=False)
+    with target as f: f.write(data)
+    fname = fname or f.name
     runtime_dir = os.path.dirname(fname)
     if runtime_dir and hasattr(stat, "S_ISVTX"):
         # The sticky bit restricts deletion in shared directories. We may not own the directory.

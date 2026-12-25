@@ -1,5 +1,6 @@
 "Wire interoperability, websocket framing, and real connection-file stories."
-import json, stat, struct
+import json, stat, struct, tempfile
+from pathlib import Path
 from datetime import datetime, timezone, date
 
 import pytest
@@ -57,11 +58,12 @@ def test_websocket_framing_story():
     assert received['content'] == msg['content'] and [bytes(b) for b in received['buffers']] == msg['buffers']
 
 
-def test_connection_file_story(tmp_path):
+def test_connection_file_story(tmp_path, monkeypatch):
     "The persisted credentials and allocated ports load directly into a real jupyter_client."
-    path = tmp_path/'kernel.json'
-    fname, cfg = write_connection_file(str(path), key=b'secret')
-    assert fname == str(path) and stat.S_IMODE(path.stat().st_mode) == 0o600 and json.loads(path.read_text()) == cfg
+    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))  # Keep directory permission changes local.
+    fname, cfg = write_connection_file(key=b'secret')
+    path = Path(fname)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600 and json.loads(path.read_text()) == cfg
     client = BlockingKernelClient(connection_file=fname)
     client.load_connection_file()
     names = ('shell_port', 'iopub_port', 'stdin_port', 'control_port', 'hb_port')
@@ -71,6 +73,6 @@ def test_connection_file_story(tmp_path):
     assert client.ip == '127.0.0.1' and client.transport == 'tcp' and client.session.key == b'secret'
 
     path.chmod(0o644)
-    _, ipc = write_connection_file(str(path), transport='ipc', ip=str(tmp_path/'sock'), control_port=1)
-    assert len({ipc[k] for k in names}) == 5
+    saved, ipc = write_connection_file(fname, transport='ipc', ip=str(tmp_path/'sock'), control_port=1)
+    assert saved == fname and len({ipc[k] for k in names}) == 5
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
