@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.21
+
+### Bug Fixes
+
+- Return booleans from kernel evaluation instead of their text ([#25](https://github.com/AnswerDotAI/jupywire/pull/25)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.20
 
 ### Bug Fixes
