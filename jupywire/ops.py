@@ -26,7 +26,7 @@ __all__ = [
 ]
 
 output_types = {'stream', 'execute_result', 'display_data', 'error'}
-_prims = str, int, float, complex, bool, tuple, list, dict, set, frozenset
+_prims = str, int, float, complex, tuple, list, dict, set, frozenset
 
 
 class EvalOps:
@@ -57,24 +57,22 @@ class EvalOps:
 if asyncio.iscoroutine({vname}): {vname} = await {vname}
 '''
         else: code = f'{vname} = {func}'
-        exprs = dict(__res=vname, __typ=f"type({vname}).__name__", __del=f"globals().pop('{vname}', None)")
-        kw2 = dict(user_expressions=exprs, timeout=timeout_, store_history=False, stop_on_error=False)
-        if sidecar_: kw2['subshell_id'] = 'sidecar'
-        if msg_id_ is not None: kw2['msg_id'] = msg_id_
-        try: cts = (await self.reply(code, **kw2))['content']
+        exprs = dict(__typ=f"type({vname}).__name__") if literal_ else {}
+        exprs['__res'] = f"globals().pop('{vname}')"
+        sub = 'sidecar' if sidecar_ else None
+        try: cts = await self.user_exprs(exprs, code, timeout_, msg_id=msg_id_, subshell_id=sub, stop_on_error=False)
         except TimeoutError: return 'timeout'
         except TypeError as e: raise EvalException(f"Eval failed: {e}")  # e.g. kernel not running
         if cts['status'] != 'ok':
             if tb := cts.get('traceback'): return strip_ansi('\n'.join(tb))
             detail = ' '.join(filter(None, (cts.get('ename'), cts.get('evalue'))))
             return f"{cts['status']}: {detail}" if detail else cts['status']
-        typ = nested_idx(cts, 'user_expressions', '__typ', 'data', 'text/plain')
-        if typ: typ = typ.strip("'")
         res = nested_idx(cts, 'user_expressions', '__res', 'data')
         if not res: return res
         res = preferred_out(res, html1st=False)[1]
-        try: return try_eval(res, typ) if literal_ else res
-        except Exception as e: return str(e)
+        if not literal_: return res
+        typ = nested_idx(cts, 'user_expressions', '__typ', 'data', 'text/plain')
+        return try_eval(res, typ.strip("'") if typ else None)
 
     async def eval_expr(
         self,
@@ -144,7 +142,7 @@ def try_eval(s: str, typ: str | None = None):
     "Like `parse_expr`, wrapping parsed primitive values in a dynamic subclass named `typ` when provided."
     try:
         res = literal_eval(s)
-        if typ and isinstance(res, _prims): res = type(typ, (type(res),), {})(res)
+        if typ and type(res) in _prims: res = type(typ, (type(res),), {})(res)
         return res
     except: return s
 
