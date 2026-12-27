@@ -183,7 +183,7 @@ async def test_application_routing_story():
     kc.on_jmsg = notify
     for text in ('a', 'b', 'c'): await kc.route(_msg('stream', 'foreign', text=text))
     assert [m['content']['text'] for m in seen] == ['a', 'b', 'c']
-    qs = JmsgQueues(kc, queues=('shell', 'jmsg'), merge=dict(iopub='jmsg', stdin='jmsg'))
+    qs = JmsgQueues(kc, merge=dict(iopub='jmsg', stdin='jmsg'))
     run = kc.run('external input', msg_id='queue', allow_stdin=True)
     kc.route(_msg('stream', 'queue', text='discard during filter'))
     req = _msg('input_request', 'queue', 'stdin')
