@@ -18,6 +18,7 @@ Every inbound message routes to its matching `run` or `request` waiter and then 
 
 import asyncio, contextvars, inspect
 from collections.abc import AsyncIterator, Awaitable, Callable
+from functools import cached_property
 from queue import Empty
 from typing import Literal
 from fastcore.nbio import apply_out_msg
@@ -28,6 +29,19 @@ __all__ = ["RouterOps", "JmsgQueues", "DeadKernelError", "OUTPUT_MSGS", "COMM_MS
 OUTPUT_MSGS = ('stream', 'display_data', 'execute_result', 'error')
 COMM_MSGS = ('comm_open', 'comm_msg', 'comm_close')
 _END = object()   # closes a run's message stream
+
+
+class _DapProxy:
+    def __init__(self, kc): self.kc, self.seq = kc, 0
+    def __getattr__(self, command):
+        if command.startswith('_'): raise AttributeError(command)
+        if command.endswith('_') and not command.endswith('__'): command = command[:-1]
+        async def _call(*, timeout=10, full=False, **arguments):
+            self.seq += 1
+            r = await self.kc.control('debug_request', timeout=timeout,
+                type='request', seq=self.seq, command=command, arguments=arguments)
+            return r if full else r['content']
+        return _call
 
 
 class RouterOps:
@@ -132,6 +146,11 @@ class RouterOps:
     def control(self, name: str, timeout: float | None = None, **content) -> Awaitable[dict]:
         "Send a named request on the `control` channel with `**content` as payload fields (see `request`)."
         return self.request(name, content, 'control', timeout=timeout)
+
+    @cached_property
+    def dap(self):
+        "Debug Adapter Protocol commands, e.g. `await kc.dap.stackTrace(threadId=1)`. Use `continue_` for `continue` and `full=True` for the whole Jupyter reply instead of its content."
+        return _DapProxy(self)
 
     async def complete(self, code: str, cursor_pos: int | None = None, timeout: float | None = 15) -> tuple[list[str], int]:
         "Request code completions for `code` at `cursor_pos` (default `len(code)`), returning `(matches, cursor_start)`."
@@ -285,11 +304,11 @@ class JmsgQueues:
     def __init__(
         self,
         kc, # Kernel client exposing `on_jmsg` and `default_timeout`
-        queues: tuple[str, ...] = ('shell', 'control', 'iopub', 'stdin'), # Queue names; a message whose channel maps to no queue is dropped
-        merge: dict[str, str] | None = None, # Channel-to-queue aliases, e.g. `dict(iopub='jmsg', stdin='jmsg')`
+        queues: tuple[str, ...] = ('shell', 'control', 'iopub', 'stdin'), # Unmerged channels to queue. Drop other unmerged messages.
+        merge: dict[str, str] | None = None, # Each destination names a new or existing queue, e.g. `dict(iopub='jmsg', stdin='jmsg')`
     ):
-        self.queues = {k: asyncio.Queue() for k in queues}
         self.merge = merge or {}
+        self.queues = {k: asyncio.Queue() for k in {*queues, *self.merge.values()}}
         self.kc = kc
         kc.on_jmsg = self
         kc.jmsgq = self
