@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.23
+
+### New Features
+
+- Share debugger commands across kernel clients and create merged queues automatically ([#27](https://github.com/AnswerDotAI/jupywire/pull/27)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.22
 
 ### Breaking Changes
