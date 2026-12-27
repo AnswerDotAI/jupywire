@@ -64,7 +64,6 @@ d = { 'settings': { 'branch': 'main',
                               'jupywire.ops.EvalError': ('api/ops.html#evalerror', 'jupywire/ops.py'),
                               'jupywire.ops.EvalException': ('api/ops.html#evalexception', 'jupywire/ops.py'),
                               'jupywire.ops.parse_expr': ('api/ops.html#parse_expr', 'jupywire/ops.py'),
-                              'jupywire.ops.try_eval': ('api/ops.html#try_eval', 'jupywire/ops.py'),
                               'jupywire.ops.parent_id': ('api/ops.html#parent_id', 'jupywire/ops.py'),
                               'jupywire.ops.iopub_msgs': ('api/ops.html#iopub_msgs', 'jupywire/ops.py')}}}
 

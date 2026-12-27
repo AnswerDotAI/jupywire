@@ -22,11 +22,10 @@ from fastcore.nbio import preferred_out
 __all__ = [
     "EvalOps",
     "EvalError", "EvalException",
-    "parse_expr", "try_eval", "parent_id", "iopub_msgs", "output_types",
+    "parse_expr", "parent_id", "iopub_msgs", "output_types",
 ]
 
 output_types = {'stream', 'execute_result', 'display_data', 'error'}
-_prims = str, int, float, complex, tuple, list, dict, set, frozenset
 
 
 class EvalOps:
@@ -40,7 +39,7 @@ class EvalOps:
         func: str,                  # Kernel-side callable expression (or variable name when `call_=False`)
         *args,                      # Positional arguments serialized via `repr` into the kernel call
         timeout_: float = 60,       # Reply timeout in seconds
-        literal_: bool = True,      # Reconstruct primitive return values with `try_eval` (`False` returns raw string output)
+        literal_: bool = True,      # Parse Python literals with `parse_expr` (`False` returns raw string output)
         sidecar_: bool = False,     # Run on the persistent `"sidecar"` subshell instead of the main shell
         call_: bool = True,         # Call `func(*args, **kw)` (`False` evaluates `func` as an expression directly)
         msg_id_: str | None = None, # Explicit `msg_id` forwarded to `reply`
@@ -57,8 +56,7 @@ class EvalOps:
 if asyncio.iscoroutine({vname}): {vname} = await {vname}
 '''
         else: code = f'{vname} = {func}'
-        exprs = dict(__typ=f"type({vname}).__name__") if literal_ else {}
-        exprs['__res'] = f"globals().pop('{vname}')"
+        exprs = dict(__res=f"globals().pop('{vname}')")
         sub = 'sidecar' if sidecar_ else None
         try: cts = await self.user_exprs(exprs, code, timeout_, msg_id=msg_id_, subshell_id=sub, stop_on_error=False)
         except TimeoutError: return 'timeout'
@@ -70,9 +68,7 @@ if asyncio.iscoroutine({vname}): {vname} = await {vname}
         res = nested_idx(cts, 'user_expressions', '__res', 'data')
         if not res: return res
         res = preferred_out(res, html1st=False)[1]
-        if not literal_: return res
-        typ = nested_idx(cts, 'user_expressions', '__typ', 'data', 'text/plain')
-        return try_eval(res, typ.strip("'") if typ else None)
+        return parse_expr(res) if literal_ else res
 
     async def eval_expr(
         self,
@@ -136,15 +132,6 @@ def parse_expr(s: str):
     "Parse `s` with `ast.literal_eval`, returning `s` unchanged if parsing fails."
     try: return literal_eval(s)
     except Exception: return s
-
-
-def try_eval(s: str, typ: str | None = None):
-    "Like `parse_expr`, wrapping parsed primitive values in a dynamic subclass named `typ` when provided."
-    try:
-        res = literal_eval(s)
-        if typ and type(res) in _prims: res = type(typ, (type(res),), {})(res)
-        return res
-    except: return s
 
 
 def parent_id(msg: dict) -> str | None:
