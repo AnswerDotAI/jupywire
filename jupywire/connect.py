@@ -18,6 +18,25 @@ from fastcore.xtras import atomic_save
 __all__ = ["write_connection_file"]
 
 
+def _allocate_ports(ports, ip, transport):
+    def tcp():
+        while True:
+            sock = sockets.enter_context(socket.socket())
+            sock.bind((ip, 0))
+            port = sock.getsockname()[1]
+            if port not in ports.values(): return port
+
+    def ipc():
+        port = 1
+        while port in ports.values() or os.path.exists(f'{ip}-{port}'): port += 1
+        return port
+
+    # Keep sockets bound until every missing port has been assigned.
+    with ExitStack() as sockets:
+        for name, port in ports.items():
+            if port <= 0: ports[name] = tcp() if transport == 'tcp' else ipc()
+
+
 def write_connection_file(
     fname: str | None = None,          # Target JSON path (creates a temporary `.json` file when omitted)
     shell_port: int = 0,               # Shell channel port (`0` selects a free port)
@@ -38,20 +57,7 @@ def write_connection_file(
     """
     if not ip: ip = "127.0.0.1"
     ports = dict(shell_port=shell_port, iopub_port=iopub_port, stdin_port=stdin_port, control_port=control_port, hb_port=hb_port)
-    # Keep sockets bound until every missing port has been assigned.
-    with ExitStack() as sockets:
-        for name, port in ports.items():
-            if port > 0: continue
-            if transport == 'tcp':
-                while True:
-                    sock = sockets.enter_context(socket.socket())
-                    sock.bind((ip, 0))
-                    port = sock.getsockname()[1]
-                    if port not in ports.values(): break
-            else:
-                port = 1
-                while port in ports.values() or os.path.exists(f'{ip}-{port}'): port += 1
-            ports[name] = port
+    _allocate_ports(ports, ip, transport)
     cfg = dict(ports, ip=ip, key=key.decode(), transport=transport, signature_scheme=signature_scheme, kernel_name=kernel_name, **kwargs)
     data = json.dumps(cfg, indent=2)
     target = atomic_save(fname, mode='w') if fname else tempfile.NamedTemporaryFile('w', suffix='.json', delete=False)

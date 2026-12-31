@@ -16,13 +16,13 @@ Every inbound message routes to its matching `run` or `request` waiter and then 
 # - order: 3
 # - title: Client message routing
 
-import asyncio, contextvars, inspect
+import asyncio, contextvars
 from collections.abc import AsyncIterator, Awaitable, Callable
 from functools import cached_property
 from queue import Empty
 from typing import Literal
 from fastcore.nbio import apply_out_msg
-from fastcore.utils import dict2obj
+from fastcore.aio import maybe_await
 
 __all__ = ["RouterOps", "JmsgQueues", "DeadKernelError", "OUTPUT_MSGS", "COMM_MSGS"]
 
@@ -42,6 +42,43 @@ class _DapProxy:
                 type='request', seq=self.seq, command=command, arguments=arguments)
             return r if full else r['content']
         return _call
+
+
+class _Run:
+    def __init__(self, on_stdin):
+        self.q, self.error = asyncio.Queue(), None
+        self.got_reply = self.got_idle = False
+        self.on_stdin, self.stdin_tasks = on_stdin, set()
+        self.stdin_context = contextvars.copy_context() if on_stdin is not None else None
+
+    def feed(self, msg):
+        "Queue the message and report completion once both channels have finished."
+        self.q.put_nowait(msg)
+        mt = msg['msg_type']
+        if mt == 'execute_reply': self.got_reply = True
+        if mt == 'status' and msg['content'].get('execution_state') == 'idle': self.got_idle = True
+        if not (self.got_reply and self.got_idle): return False
+        self.q.put_nowait(_END)
+        return True
+
+    def fail(self, exc):
+        if self.error is None: self.error = exc
+        self.q.put_nowait(_END)
+        self.cancel_stdin()
+
+    def cancel_stdin(self):
+        for task in self.stdin_tasks: task.cancel()
+
+    def prompt(self, client, msg):
+        async def answer():
+            try: client.input(await maybe_await(self.on_stdin(msg)), msg)
+            except Exception as e:
+                self.error = e
+                try: await client.control('interrupt_request')
+                except Exception: self.q.put_nowait(_END)
+        task = asyncio.create_task(answer(), context=self.stdin_context.copy())
+        self.stdin_tasks.add(task)
+        task.add_done_callback(self.stdin_tasks.discard)
 
 
 class RouterOps:
@@ -82,13 +119,23 @@ class RouterOps:
         if allow_stdin is None: allow_stdin = on_stdin is not None
         if timeout is None: timeout = self.default_timeout
         end = None if timeout is None else asyncio.get_running_loop().time() + timeout
-        r = self.runs[mid] = dict2obj(mid=mid, q=asyncio.Queue(), got_reply=False, got_idle=False, on_stdin=on_stdin,
-            stdin_tasks=set(), error=None, stdin_context=contextvars.copy_context() if on_stdin is not None else None)
+        run = self.runs[mid] = _Run(on_stdin)
         try: self.execute(code, msg_id=mid, allow_stdin=allow_stdin, **kw)
         except BaseException:
             self.runs.pop(mid, None)
             raise
-        return self._run_gen(r, end)
+
+        async def messages():
+            try:
+                while True:
+                    async with asyncio.timeout_at(end): msg = await run.q.get()
+                    if msg is _END: break
+                    yield msg
+                if run.error is not None: raise run.error
+            finally:
+                self.runs.pop(mid, None)
+                run.cancel_stdin()
+        return messages()
 
     def reply(
         self,
@@ -147,6 +194,18 @@ class RouterOps:
         "Send a named request on the `control` channel with `**content` as payload fields (see `request`)."
         return self.request(name, content, 'control', timeout=timeout)
 
+    def create_subshell(self, subshell_id: str | None = None, timeout: float | None = None) -> Awaitable[dict]:
+        "Ask the kernel to create a subshell, optionally with a specific ID."
+        return self.control('create_subshell_request', timeout, subshell_id=subshell_id)
+
+    def list_subshell(self, timeout: float | None = None) -> Awaitable[dict]:
+        "Request the kernel's current subshell IDs."
+        return self.control('list_subshell_request', timeout)
+
+    def delete_subshell(self, subshell_id: str, timeout: float | None = None) -> Awaitable[dict]:
+        "Ask the kernel to delete the named subshell."
+        return self.control('delete_subshell_request', timeout, subshell_id=subshell_id)
+
     @cached_property
     def dap(self):
         "Debug Adapter Protocol commands, e.g. `await kc.dap.stackTrace(threadId=1)`. Use `continue_` for `continue` and `full=True` for the whole Jupyter reply instead of its content."
@@ -184,8 +243,8 @@ class RouterOps:
     def input(self, string: str, request: dict | None = None) -> None:
         "Send an `input_reply` on the `stdin` channel answering `request` or the latest unmatched prompt."
         parent = request.get('header') if request is not None else self._last_stdin_req
-        if parent == self._last_stdin_req: self._last_stdin_req = None
         self.send(self.session.msg('input_reply', dict(value=string), parent=parent), 'stdin')
+        if parent == self._last_stdin_req: self._last_stdin_req = None
 
     def comm_open(
         self,
@@ -212,10 +271,7 @@ class RouterOps:
         "Fail every pending request future and active `run`, cancelling in-flight stdin tasks; called on death, transport loss, or close."
         for fut in self.replies.values():
             if not fut.done(): fut.set_exception(exc)
-        for r in self.runs.values():
-            if r.error is None: r['error'] = exc
-            r.q.put_nowait(_END)
-            for task in r.stdin_tasks: task.cancel()
+        for run in self.runs.values(): run.fail(exc)
         self.replies.clear()
         self.runs.clear()
 
@@ -234,53 +290,19 @@ class RouterOps:
         if mt == 'execution_lost' or state == 'restarting': return self.fail_waiters(ConnectionError(content.get('error', 'kernel restarting')))
 
         parent = msg.get('parent_header', {}).get('msg_id')
-        r = self.runs.get(parent)
+        run = self.runs.get(parent)
         if msg.get('channel') == 'stdin':
-            if r is None or r.on_stdin is None: self._last_stdin_req = msg.get('header')
-            else:
-                task = asyncio.create_task(self._answer_stdin(r, msg), context=r.stdin_context.copy())
-                r.stdin_tasks.add(task)
-                task.add_done_callback(r.stdin_tasks.discard)
-        elif r is not None: self._run_msg(r, msg)
+            if run is None or run.on_stdin is None: self._last_stdin_req = msg.get('header')
+            else: run.prompt(self, msg)
+        elif run is not None:
+            if run.feed(msg): del self.runs[parent]
         elif msg.get('channel') in ('shell', 'control'):
             if (fut := self.replies.pop(parent, None)) is not None and not fut.done(): fut.set_result(msg)
-
-    async def _answer_stdin(self, r, msg):
-        "Call this run's stdin handler and send its answer to the requesting kernel."
-        try:
-            value = r.on_stdin(msg)
-            if inspect.isawaitable(value): value = await value
-            self.input(value, msg)
-        except Exception as e:
-            r['error'] = e
-            try: await self.control('interrupt_request')
-            except Exception: r.q.put_nowait(_END)
-
-    def _run_msg(self, r, msg):
-        "Fold one message into its run: enqueue for its generator, and end the stream on reply plus idle."
-        r.q.put_nowait(msg)
-        mt = msg['msg_type']
-        if mt == 'execute_reply': r['got_reply'] = True
-        if mt == 'status' and msg['content'].get('execution_state') == 'idle': r['got_idle'] = True
-        if r.got_reply and r.got_idle:
-            self.runs.pop(r.mid)
-            r.q.put_nowait(_END)
 
     def _kernel_died(self, msg):
         "Fail every waiter and run, then notify `on_dead`."
         self.fail_waiters(DeadKernelError('kernel died'))
         if self.on_dead is not None: self.on_dead(msg)
-
-    async def _run_gen(self, r, end):
-        try:
-            while True:
-                async with asyncio.timeout_at(end): m = await r.q.get()
-                if m is _END: break
-                yield m
-            if r.error is not None: raise r.error
-        finally:
-            self.runs.pop(r.mid, None)
-            for task in r.stdin_tasks: task.cancel()
 
     def _request_msg(self, name, content, metadata, buffers, msg_id=None, subshell_id=None):
         msg = self.session.msg(name, content, metadata=metadata)

@@ -31,7 +31,7 @@ Gateway `restarting` and `execution_lost` notifications end pending replies and 
 
 Every inbound message also goes once to the application's `on_jmsg` callback, in receive order, after request routing. This includes collected run messages and stdin handled by a run callback. Receiving a notification does not transfer ownership of that stdin exchange. Keep the handler a cheap dispatcher; an awaitable return blocks the transport reader until it completes. Use `JmsgQueues` to pull the same messages from queues.
 
-`request` sends any named protocol request. `shell` and `control` provide channel-specific helpers. Named methods include `complete`, `inspect`, `check`, `history`, and `comm_msg`.
+`request` sends any named protocol request. `shell` and `control` provide channel-specific helpers. Named methods include `complete`, `inspect`, `check`, `history`, and `comm_msg`. For kernels that support JEP 91, use `create_subshell`, `list_subshell` and `delete_subshell` on either client.
 
 The transport must supply `execute`, `send`, and a `session`. Its read loop passes incoming messages to `route`. [DESIGN.md](DESIGN.md) specifies the full contract. Both clients inherit the conformance suite in `tests/test_route.py`.
 
