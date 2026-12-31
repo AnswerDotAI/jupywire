@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.25
+
+### New Features
+
+- Retrieve bare kernel variables without creating temporary globals ([#29](https://github.com/AnswerDotAI/jupywire/pull/29)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.24
 
 ### New Features
