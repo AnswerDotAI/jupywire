@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.24
+
+### New Features
+
+- Share subshell controls across Jupyter clients ([#28](https://github.com/AnswerDotAI/jupywire/pull/28)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.23
 
 ### New Features
