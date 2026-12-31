@@ -34,6 +34,10 @@ class EvalOps:
     Subclasses implement `reply` and `execute`.
     """
 
+    async def _eval_one(self, expr, code, timeout, **kwargs):
+        reply = await self.user_exprs({'_': expr}, code, timeout, **kwargs)
+        return reply['user_expressions']['_'] if reply['status'] == 'ok' else reply
+
     async def eval(
         self,
         func: str,                  # Kernel-side callable expression (or variable name when `call_=False`)
@@ -41,31 +45,30 @@ class EvalOps:
         timeout_: float = 60,       # Reply timeout in seconds
         literal_: bool = True,      # Parse Python literals with `parse_expr` (`False` returns raw string output)
         sidecar_: bool = False,     # Run on the persistent `"sidecar"` subshell instead of the main shell
-        call_: bool = True,         # Call `func(*args, **kw)` (`False` evaluates `func` as an expression directly)
+        call_: bool = True,         # Call `func(*args, **kwargs)` (`False` evaluates `func` as an expression directly)
         msg_id_: str | None = None, # Explicit `msg_id` forwarded to `reply`
-        **kw,                       # Keyword arguments serialized via `repr` into the kernel call
+        **kwargs,                   # Keyword arguments serialized via `repr` into the kernel call
     ):                              # Reconstructed result, `"timeout"`, or stripped traceback string on kernel error
-        """Run `func(*args, **kw)` in the kernel (awaiting coroutines) and return its reconstructed value.
+        """Run `func(*args, **kwargs)` in the kernel (awaiting coroutines) and return its reconstructed value.
 
-        Uses `user_expressions` with `store_history=False` and `stop_on_error=False`. Raises `EvalException` if the underlying `reply` call fails with `TypeError` (such as a stopped kernel).
+        A bare variable goes straight to `user_expressions`. Calls and other expressions run as cell code to allow top-level `await`. Both use `store_history=False` and `stop_on_error=False`. Raises `EvalException` if `reply` fails with `TypeError` (such as a stopped kernel).
         """
-        vname = f'__{rtoken_hex(4)}'
-        if call_:
-            code = f'''import asyncio
-{vname} = {func}(*{args!r}, **{kw!r})
-if asyncio.iscoroutine({vname}): {vname} = await {vname}
-'''
-        else: code = f'{vname} = {func}'
-        exprs = dict(__res=f"globals().pop('{vname}')")
+        expr, code = func, ''
+        if call_ or not func.isidentifier():
+            vname = f'__{rtoken_hex(4)}'
+            expr, code = f"globals().pop('{vname}')", f'{vname} = {func}'
+            if call_: code = rf'''import asyncio
+{code}(*{args!r}, **{kwargs!r})
+if asyncio.iscoroutine({vname}): {vname} = await {vname}'''
         sub = 'sidecar' if sidecar_ else None
-        try: cts = await self.user_exprs(exprs, code, timeout_, msg_id=msg_id_, subshell_id=sub, stop_on_error=False)
+        try: cts = await self._eval_one(expr, code, timeout_, msg_id=msg_id_, subshell_id=sub, stop_on_error=False)
         except TimeoutError: return 'timeout'
         except TypeError as e: raise EvalException(f"Eval failed: {e}")  # e.g. kernel not running
         if cts['status'] != 'ok':
             if tb := cts.get('traceback'): return strip_ansi('\n'.join(tb))
             detail = ' '.join(filter(None, (cts.get('ename'), cts.get('evalue'))))
             return f"{cts['status']}: {detail}" if detail else cts['status']
-        res = nested_idx(cts, 'user_expressions', '__res', 'data')
+        res = cts.get('data')
         if not res: return res
         res = preferred_out(res, html1st=False)[1]
         return parse_expr(res) if literal_ else res
@@ -75,12 +78,10 @@ if asyncio.iscoroutine({vname}): {vname} = await {vname}
         expr: str,                    # Python expression evaluated in the kernel
         code: str = '',               # Optional code executed before evaluating `expr`
         timeout: float | None = 10,   # Reply timeout in seconds
-        **kw,                         # Extra keyword arguments forwarded to `user_exprs` and `reply`
+        **kwargs,                     # Extra keyword arguments forwarded to `user_exprs` and `reply`
     ):                                # Parsed literal via `parse_expr`, or raw `text/plain` repr
         "Evaluate `expr` in the kernel (optionally after `code`), raising `EvalError` if either step fails."
-        cts = await self.user_exprs({'_': expr}, code, timeout=timeout, **kw)
-        if cts['status'] != 'ok': raise EvalError(f"{cts.get('ename')}: {cts.get('evalue')}")
-        r = cts['user_expressions']['_']
+        r = await self._eval_one(expr, code, timeout, **kwargs)
         if r.get('status') != 'ok': raise EvalError(f"{r.get('ename')}: {r.get('evalue')}")
         return parse_expr(r['data']['text/plain'])
 
@@ -96,7 +97,7 @@ if asyncio.iscoroutine({vname}): {vname} = await {vname}
 
     async def retr(self, nm: str, sidecar_: bool = True):
         "Retrieve a single kernel variable value without calling it."
-        return await self.eval(nm, call_=False, sidecar_=sidecar_, timeout_=60)
+        return await self.eval(nm, call_=False, sidecar_=sidecar_)
 
     def xpush(self, sidecar_: bool = True, **kwargs):
         "Bind `kwargs` (serialized via `repr`) in the kernel's user namespace via fire-and-forget `get_ipython().push(...)`, returning the `msg_id` from `execute`."
